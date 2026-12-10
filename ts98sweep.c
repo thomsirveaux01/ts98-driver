@@ -93,6 +93,10 @@
                                       METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define TS98_IOC_READ_FRAME  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x815, \
                                       METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_INJECT_RAW  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x817, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_RAWSTATS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x819, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /*
  * Tripwires. Every one of these was derived from ts98min.c rather than
@@ -124,6 +128,12 @@
 #if TS98_IOC_SET_CAPTURE != 0x0022204CUL
 #error "TS98_IOC_SET_CAPTURE drifted from ts98min.c"
 #endif
+#if TS98_IOC_INJECT_RAW  != 0x0022205CUL
+#error "TS98_IOC_INJECT_RAW drifted from ts98min.c"
+#endif
+#if TS98_IOC_RAWSTATS    != 0x00222064UL
+#error "TS98_IOC_RAWSTATS drifted from ts98min.c"
+#endif
 
 /*
  * BUILD TAG -- must equal TS98_BUILD_TAG in ts98min.c, VERBATIM.
@@ -138,7 +148,7 @@
  * Bump BOTH files, in the same edit, every time the driver's tag changes.
  * The check itself stays fatal: its whole job is to catch a stale .sys.
  */
-#define TS98_BUILD_TAG   0x54534834ul      /* 'T' 'S' 'H' '4' == ts98min.c */
+#define TS98_BUILD_TAG   0x54534835ul      /* 'T' 'S' 'H' '5' == ts98min.c */
 
 #define TS98_MODE_ARP_REQ          0
 #define TS98_MODE_ICMP_ECHO        1
@@ -153,6 +163,25 @@
 #define TS98_MODE_UDP7             10
 #define TS98_MODE_ARP_REQ_FOREIGN  11
 #define TS98_MODE_ARP_REPLY        12
+
+/* TSH5 raw receive ring -- sizes must match ts98min.c exactly. */
+#define TS98_RAW_FRAME 1536
+#define TS98_RAW_MINLEN 60
+
+typedef struct _TS98_INJECT_RAW {
+    ULONG         Len;
+    ULONG         Id;
+    unsigned char Data[TS98_RAW_FRAME];
+} TS98_INJECT_RAW;
+
+typedef struct _TS98_RAW_STATS {
+    ULONG RawInjected;
+    ULONG RawIndicated;
+    ULONG RawBusy;
+    ULONG RawRejected;
+    ULONG RawLastLen;
+    ULONG RawMaxLen;
+} TS98_RAW_STATS;
 
 #define TS98_TX_RING   24
 #define TS98_TX_SNAP   64
@@ -430,6 +459,148 @@ static void DecodeFrame(const TS98_TX_ENTRY *e)
 }
 
 /* ------------------------------------------------------------------ */
+/* TSH5 round-trip frame building                                      */
+/* ------------------------------------------------------------------ */
+
+/* RFC 1071, spelled out. Written here rather than trusted to a library for
+ * the same reason the driver has its own: the bytes have to be right and
+ * visible. */
+static unsigned short Checksum16(const unsigned char *p, int len)
+{
+    unsigned long sum = 0;
+    while (len > 1) {
+        sum += ((unsigned long)p[0] << 8) | (unsigned long)p[1];
+        p += 2; len -= 2;
+    }
+    if (len == 1) sum += ((unsigned long)p[0] << 8);
+    while (sum >> 16) sum = (sum & 0xFFFFul) + (sum >> 16);
+    return (unsigned short)(~sum & 0xFFFFul);
+}
+
+/*
+ * Must match ts98min.c's Ts98MacAddr / Ts98PeerMac.
+ *
+ * The destination is OUR MAC, deliberately and specifically: a frame carrying
+ * a unicast IP destination but broadcast at L2 is discarded before IP input
+ * (docs/20 10.12). That single fact accounted for every Test A-G "sent +0".
+ */
+static const unsigned char RtOurMac[6]  = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x01 };
+static const unsigned char RtPeerMac[6] = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x02 };
+
+/* ARP REPLY, 42 bytes, from the peer to us. Injected first because the stack
+ * cannot emit an IPv4 reply to a peer it has no MAC for -- Test I showed an
+ * injected ARP reply does populate the cache. */
+static int BuildArpReply(unsigned char *f, const unsigned char peerIp[4],
+                         const unsigned char ourIp[4])
+{
+    int i;
+    for (i = 0; i < 6; i++) { f[i] = RtOurMac[i]; f[6 + i] = RtPeerMac[i]; }
+    f[12] = 0x08; f[13] = 0x06;
+    f[14] = 0x00; f[15] = 0x01;              /* hardware = Ethernet */
+    f[16] = 0x08; f[17] = 0x00;              /* protocol = IPv4     */
+    f[18] = 0x06; f[19] = 0x14;              /* addr sizes          */
+    f[20] = 0x00; f[21] = 0x02;              /* opcode = REPLY      */
+    for (i = 0; i < 6; i++) f[22 + i] = RtPeerMac[i];
+    f[28] = peerIp[0]; f[29] = peerIp[1]; f[30] = peerIp[2]; f[31] = peerIp[3];
+    for (i = 0; i < 6; i++) f[32 + i] = RtOurMac[i];
+    f[38] = ourIp[0];  f[39] = ourIp[1];  f[40] = ourIp[2];  f[41] = ourIp[3];
+    return 42;
+}
+
+/* ICMP ECHO REQUEST, 14 + 20 + 8 + payload bytes. The payload is a pattern,
+ * not zeroes: the reply is compared by LENGTH, so a stack or driver that
+ * truncated the inbound frame shows up as a short reply instead of a mystery. */
+static int BuildEchoRequest(unsigned char *f, const unsigned char peerIp[4],
+                            const unsigned char ourIp[4], int payload)
+{
+    int total = 14 + 20 + 8 + payload;
+    int i;
+    unsigned short c;
+
+    memset(f, 0, (size_t)total);
+    for (i = 0; i < 6; i++) { f[i] = RtOurMac[i]; f[6 + i] = RtPeerMac[i]; }
+    f[12] = 0x08; f[13] = 0x00;
+    f[14] = 0x45;                                   /* v4, IHL 5      */
+    f[16] = (unsigned char)((total - 14) >> 8);     /* total length   */
+    f[17] = (unsigned char)((total - 14) & 0xFF);
+    f[18] = 0x12; f[19] = 0x34;                     /* IP id          */
+    f[20] = 0x40; f[21] = 0x00;                     /* DF, no frag    */
+    f[22] = 64;                                     /* ttl            */
+    f[23] = 1;                                      /* ICMP           */
+    f[26] = peerIp[0]; f[27] = peerIp[1]; f[28] = peerIp[2]; f[29] = peerIp[3];
+    f[30] = ourIp[0];  f[31] = ourIp[1];  f[32] = ourIp[2];  f[33] = ourIp[3];
+    f[34] = 8;  f[35] = 0;                          /* echo request   */
+    f[38] = 0x12; f[39] = 0x34;                     /* ICMP id        */
+    f[40] = 0x00; f[41] = 0x01;                     /* ICMP seq       */
+    for (i = 0; i < payload; i++) f[42 + i] = (unsigned char)(0x41 + (i & 0x3F));
+
+    c = Checksum16(&f[14], 20);
+    f[24] = (unsigned char)(c >> 8); f[25] = (unsigned char)(c & 0xFF);
+    c = Checksum16(&f[34], 8 + payload);
+    f[36] = (unsigned char)(c >> 8); f[37] = (unsigned char)(c & 0xFF);
+    return total;
+}
+
+/*
+ * Poll READ_FRAME for `ms` milliseconds, printing every frame in delivery
+ * order. Reports whether an ICMP ECHO REPLY addressed to `peer` arrived and
+ * with what total length, plus whether the stack instead had to ARP (which
+ * means the ARP reply above did not take).
+ */
+static int RtDrain(HANDLE h, DWORD ms, const unsigned char peer[4],
+                   int *sawReply, ULONG *replyLen, int *sawArpReq,
+                   ULONG *pGot, ULONG *pEmpties)
+{
+    TS98_FRAME_OUT f;
+    TS98_TX_ENTRY  e;
+    ULONG bytes = 0;
+    DWORD t0 = GetTickCount(), now;
+
+    *sawReply = 0; *replyLen = 0; *sawArpReq = 0;
+    *pGot = 0; *pEmpties = 0;
+
+    for (;;) {
+        now = GetTickCount();
+        if ((now - t0) >= ms) break;
+
+        memset(&f, 0, sizeof(f));
+        bytes = 0;
+        if (!DeviceIoControl(h, TS98_IOC_READ_FRAME, NULL, 0, &f,
+                             sizeof(f), &bytes, NULL)) {
+            Emit("  READ_FRAME FAILED GetLastError=%lu -- nothing below this\n", GetLastError());
+            Emit("  line is evidence.\n");
+            return -1;
+        }
+        if (f.Seq == 0) { (*pEmpties)++; Sleep(10); continue; }
+
+        (*pGot)++;
+        Emit("  [%5lu ms] seq %lu len %lu%s\n",
+             (unsigned long)(now - t0), (unsigned long)f.Seq,
+             (unsigned long)f.Len, f.Truncated ? " TRUNCATED" : "");
+
+        memset(&e, 0, sizeof(e));
+        e.Seq = f.Seq;
+        e.Len = (f.Len > (ULONG)TS98_TX_SNAP) ? (ULONG)TS98_TX_SNAP : f.Len;
+        e.Truncated = f.Truncated;
+        memcpy(e.Bytes, f.Data, e.Len);
+        DecodeFrame(&e);
+
+        /* Judge on the FULL frame, not the 64-byte decoder window. */
+        if (f.Len >= 42 && f.Data[12] == 0x08 && f.Data[13] == 0x06) {
+            if (f.Data[21] == 0x01) *sawArpReq = 1;
+        }
+        if (f.Len >= 42 && f.Data[12] == 0x08 && f.Data[13] == 0x00 &&
+            f.Data[23] == 1 && f.Data[14 + (f.Data[14] & 0x0F) * 4] == 0 &&
+            f.Data[30] == peer[0] && f.Data[31] == peer[1] &&
+            f.Data[32] == peer[2] && f.Data[33] == peer[3]) {
+            *sawReply  = 1;
+            *replyLen  = f.Len;
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* the driver calls                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -703,6 +874,8 @@ int main(int argc, char **argv)
     int   discardArpRep = 0;
     int   peekMode = 0;
     int   pullMode = 0;      /* TSH4 phase 2: read frames OUT via READ_FRAME */
+    int   rtMode = 0;        /* TSH5: inject a full frame, read the reply back */
+    int   rtPayload = 1000;  /* ICMP payload bytes for the rt frame */
     int   haveCount = 0;     /* a bare number was given on the command line */
     char  peekTag[4] = "1";
     long  idleSent, baseSent;
@@ -743,6 +916,15 @@ int main(int argc, char **argv)
              * A bare number sets the window in seconds; default 20.
              */
             pullMode = 1;
+        } else if (_stricmp(argv[i], "rt") == 0) {
+            /*
+             * ROUND TRIP -- the TSH5 instrument, and the one that matters.
+             * Inject a COMPLETE frame of a real size through INJECT_RAW, then
+             * read whatever the stack sends back out of the delivery ring.
+             * One process, one window, one boot: inbound and outbound in the
+             * same measurement.
+             */
+            rtMode = 1;
         } else if (_stricmp(argv[i], "peek") == 0) {
             /*
              * PEEK MODE -- the rung 8 instrument (docs/20 10.14 "next").
@@ -779,6 +961,9 @@ int main(int argc, char **argv)
         } else {
             long n = strtol(argv[i], NULL, 10);
             if (n >= 1 && n <= 20) { nInject = (int)n; haveCount = 1; }
+            /* 60..1536 cannot be an inject count (that range is 1..20), so a
+             * big bare number is unambiguously the rt payload size. */
+            else if (n >= 60 && n <= 1536) { rtPayload = (int)n; }
         }
     }
     if (peekMode) {
@@ -788,6 +973,11 @@ int main(int argc, char **argv)
     }
     if (pullMode) {
         strcpy(TS98_LOG_BUF, "C:\\TS98\\PULL");
+        strncat(TS98_LOG_BUF, peekTag, 3);
+        strncat(TS98_LOG_BUF, ".LOG", 4);
+    }
+    if (rtMode) {
+        strcpy(TS98_LOG_BUF, "C:\\TS98\\RT");
         strncat(TS98_LOG_BUF, peekTag, 3);
         strncat(TS98_LOG_BUF, ".LOG", 4);
     }
@@ -1088,6 +1278,157 @@ int main(int argc, char **argv)
             Emit("\n  VERDICT: PASS. A user process pulled every frame the stack\n");
             Emit("  sent, complete and in order, with nothing lost. That is the\n");
             Emit("  read side of a tun.Device.\n");
+        }
+        CloseHandle(h);
+        return 0;
+    }
+
+    /* ==================================================================
+     * TSH5 -- THE ROUND TRIP, ON ONE MACHINE.
+     *
+     * Inject a complete, realistically sized frame from user mode, let the
+     * stack do what it does with it, and read the answer back out of the
+     * delivery ring. If a ~1 KB inbound frame produces the matching reply,
+     * the driver carries real traffic in both directions and everything
+     * that is left is the client: addresses, ARP on the peers' behalf,
+     * routes, and the tunnel. If it does not, the gap is here where we can
+     * see it -- not in front of a second node and a game that cannot start.
+     * ================================================================== */
+    if (rtMode) {
+        TS98_INJECT_RAW rq;
+        TS98_RAW_STATS  rs0, rs1;
+        unsigned char   peer[4];
+        int frameLen;
+        int sawReply = 0, sawArpReq = 0, arpSawReply = 0, arpSawArp = 0;
+        /* ULONG because RtDrain takes ULONG* -- passing &int here would be a
+         * type error, and on a 32-bit target it would silently write 4 bytes
+         * into a 4-byte slot and look fine while being wrong. */
+        ULONG g1 = 0, e1 = 0, g2 = 0, e2 = 0;
+        ULONG replyLen = 0, bytes = 0;
+
+        peer[0] = 10; peer[1] = 99; peer[2] = 0; peer[3] = 2;
+        frameLen = 14 + 20 + 8 + rtPayload;
+
+        Emit("\nmode                    ROUND TRIP (TSH5: full frame IN, reply OUT)\n");
+        Emit("  peer                   10.99.0.2 / 02-54-39-38-00-02\n");
+        Emit("  payload                %d bytes\n", rtPayload);
+        Emit("  injected frame         %d bytes total\n", frameLen);
+        Emit("  expected reply         %d bytes, ICMP type=0 to 10.99.0.2\n", frameLen);
+        Emit("\n  This program injects REAL FRAMES at a REAL size. Everything\n");
+        Emit("  before TSH5 could only inject a 60-byte canned frame, so\n");
+        Emit("  \"receive works\" had only ever been shown for frames no peer\n");
+        Emit("  would ever send.\n\n");
+
+        memset(&rs0, 0, sizeof(rs0));
+        if (DeviceIoControl(h, TS98_IOC_RAWSTATS, NULL, 0, &rs0, sizeof(rs0),
+                            &bytes, NULL)) {
+            Emit("  raw stats before         injected %lu indicated %lu busy %lu rejected %lu\n",
+                 (unsigned long)rs0.RawInjected, (unsigned long)rs0.RawIndicated,
+                 (unsigned long)rs0.RawBusy, (unsigned long)rs0.RawRejected);
+        } else {
+            Emit("  RAWSTATS refused, GetLastError=%lu.\n", GetLastError());
+            Emit("  A TSH4 driver has no RAWSTATS -- if this is TSH4, the\n");
+            Emit("  tag check above would already have stopped the run.\n");
+        }
+
+        /* ---- step 1: give the stack a MAC for the peer ---- */
+        memset(&rq, 0, sizeof(rq));
+        rq.Len = (ULONG)BuildArpReply(rq.Data, peer, ourIp);
+        rq.Id  = 0x52540001ul;
+        bytes  = 0;
+        if (!DeviceIoControl(h, TS98_IOC_INJECT_RAW, &rq,
+                             (DWORD)(sizeof(ULONG) * 2 + rq.Len),
+                             NULL, 0, NULL, NULL)) {
+            Emit("\n  INJECT_RAW (ARP reply) FAILED GetLastError=%lu\n", GetLastError());
+            Emit("  Nothing after this line is evidence.\n");
+            CloseHandle(h);
+            return 1;
+        }
+        Emit("\n  injected ARP REPLY       %lu bytes, accepted\n", (unsigned long)rq.Len);
+        Sleep(500);
+        if (RtDrain(h, 800, peer, &arpSawReply, &replyLen, &arpSawArp,
+                    &g1, &e1) < 0) {
+            CloseHandle(h);
+            return 1;
+        }
+        Emit("  after ARP reply          %lu frame(s) out of the stack, %lu empty poll(s)\n",
+             (unsigned long)g1, (unsigned long)e1);
+        Emit("  (unsolicited ARP reply saw frames=%d, arp-requests-out=%d)\n",
+             arpSawReply, arpSawArp);
+        Emit("  (an unsolicited ARP reply should produce NO frames; a frame\n");
+        Emit("   here means the stack answered something, which is fine but\n");
+        Emit("   is not what we are measuring)\n");
+
+        /* ---- step 2: the echo request, at full size ---- */
+        memset(&rq, 0, sizeof(rq));
+        rq.Len = (ULONG)BuildEchoRequest(rq.Data, peer, ourIp, rtPayload);
+        rq.Id  = 0x52540002ul;
+        bytes  = 0;
+        if ((int)rq.Len != frameLen) {
+            Emit("\n  BUILDER DISAGREED: built %lu, expected %d. Aborting.\n",
+                 (unsigned long)rq.Len, frameLen);
+            CloseHandle(h);
+            return 1;
+        }
+        if (!DeviceIoControl(h, TS98_IOC_INJECT_RAW, &rq,
+                             (DWORD)(sizeof(ULONG) * 2 + rq.Len),
+                             NULL, 0, NULL, NULL)) {
+            Emit("\n  INJECT_RAW (echo request) FAILED GetLastError=%lu\n", GetLastError());
+            CloseHandle(h);
+            return 1;
+        }
+        Emit("\n  injected ECHO REQUEST    %lu bytes, accepted\n", (unsigned long)rq.Len);
+        Emit("--- reading the reply, 8 s ---\n");
+        if (RtDrain(h, 8000, peer, &sawReply, &replyLen, &sawArpReq,
+                    &g2, &e2) < 0) {
+            CloseHandle(h);
+            return 1;
+        }
+
+        memset(&rs1, 0, sizeof(rs1));
+        bytes = 0;
+        if (DeviceIoControl(h, TS98_IOC_RAWSTATS, NULL, 0, &rs1, sizeof(rs1),
+                            &bytes, NULL)) {
+            Emit("\n  raw stats after          injected %lu indicated %lu busy %lu rejected %lu\n",
+                 (unsigned long)rs1.RawInjected, (unsigned long)rs1.RawIndicated,
+                 (unsigned long)rs1.RawBusy, (unsigned long)rs1.RawRejected);
+            Emit("  longest frame accepted   %lu bytes\n", (unsigned long)rs1.RawMaxLen);
+            Emit("  indicated minus injected %ld   (0 = every raw frame went up)\n",
+                 (long)rs1.RawIndicated - (long)rs1.RawInjected);
+        }
+
+        Emit("\n--- verdict ---\n");
+        Emit("  frames out of stack     %lu (after ARP reply) + %lu (after echo)\n",
+             (unsigned long)g1, (unsigned long)g2);
+        Emit("  empty polls             %lu\n", (unsigned long)(e1 + e2));
+        Emit("  stack had to ARP        %s   (yes = the ARP reply did not take)\n",
+             sawArpReq ? "YES" : "no");
+        Emit("  echo REPLY seen         %s\n", sawReply ? "YES" : "no");
+        if (sawReply) {
+            Emit("  reply length            %lu (injected %d)\n",
+                 (unsigned long)replyLen, frameLen);
+        }
+
+        if (sawReply && replyLen == (ULONG)frameLen) {
+            Emit("\n  VERDICT: ROUND TRIP CLOSED at %d bytes. A frame of real\n", frameLen);
+            Emit("  size came IN from user mode, the stack answered it, and the\n");
+            Emit("  answer came back OUT to user mode, complete. The driver\n");
+            Emit("  carries traffic. What is left is the client, not the pipe.\n");
+        } else if (sawReply) {
+            Emit("\n  VERDICT: ROUND TRIP PARTIAL. A reply came back but at a\n");
+            Emit("  different length (%lu vs %d). Something in between resized\n",
+                 (unsigned long)replyLen, frameLen);
+            Emit("  the payload -- read the frames above before believing\n");
+            Emit("  anything else about this run.\n");
+        } else if ((g1 + g2) > 0ul) {
+            Emit("\n  VERDICT: FRAMES OUT, NO REPLY. The stack produced output\n");
+            Emit("  but not an echo reply to the peer. Read what did come out.\n");
+        } else {
+            Emit("\n  VERDICT: NOTHING BACK. Either the inbound frame died in\n");
+            Emit("  the stack, or it never got indicated. The raw counters\n");
+            Emit("  above separate those two: injected==indicated means we\n");
+            Emit("  handed it up and the stack dropped it; indicated<injected\n");
+            Emit("  means our DPC never pushed it.\n");
         }
         CloseHandle(h);
         return 0;

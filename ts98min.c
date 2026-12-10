@@ -98,7 +98,7 @@
 /* MUST be bumped together with TS98_BUILD_TAG in ts98sweep.c -- the probe
  * aborts on a mismatch, and on 2026-12-10 a bump made only here caused the
  * first TSH4 pull run to be thrown away as "INVALID". */
-#define TS98_BUILD_TAG    0x54534834ul      /* 'T' 'S' 'H' '4' */
+#define TS98_BUILD_TAG    0x54534835ul      /* 'T' 'S' 'H' '5' */
 /*
  * TSH4 = TSH3 + a full-frame DELIVERY ring and one IOCTL to read it
  * incrementally (TS98_IOC_READ_FRAME). That is the read side of a tunnel: a
@@ -141,6 +141,26 @@
  */
 #define TS98_IOC_READ_FRAME \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x815, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/*
+ * TSH5 -- the INBOUND direction at real size.
+ *
+ * Everything before this could only inject a CANNED frame: TS98_FRAME_LEN is
+ * 60 and every receive slot is that size, so the largest thing that ever went
+ * up the stack was an ICMP echo with no payload. A game's inbound packet is
+ * ~1400 bytes, so "the receive path works" was only ever proven for frames no
+ * real peer sends. INJECT_RAW takes a complete Ethernet frame of the caller's
+ * own making, up to a full 1500-byte-MTU frame (1514 on the wire, 1536 in our
+ * slot), and indicates it exactly the way the canned path does.
+ *
+ * RAWSTATS is a separate small IOCTL rather than four more fields on STATS2:
+ * STATS2 is exactly full at 80 bytes, and growing it would make an older probe
+ * (which passes 80 as its output length into a buffered IOCTL) overflow the
+ * I/O manager's buffer in the kernel. New struct, new code, old struct frozen.
+ */
+#define TS98_IOC_INJECT_RAW \
+        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x817, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_RAWSTATS \
+        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x819, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /*
  * Frame shapes the sweep can ask for. Each is one hypothesis about why an
@@ -389,6 +409,49 @@ typedef struct _TS98_FRAME_OUT {
     unsigned char Data[TS98_TXQ_FRAME];
 } TS98_FRAME_OUT, *PTS98_FRAME_OUT;
 
+/* ==================================================================
+ * TSH5 -- the raw receive ring: full-frame inbound.
+ *
+ * A SECOND ring, deliberately. The 60-byte canned slots and their whole
+ * inject/indicate path are the most-tested thing in this driver and they are
+ * what makes the round trip measurable, so they are not touched. Anything
+ * that breaks here breaks only the new path.
+ *
+ * Sizes: TS98_RAW_FRAME 1536 covers 14 + 1500 with room to spare, matching
+ * the transmit side's TS98_TXQ_FRAME so both directions carry the same
+ * maximum frame. TS98_RAW_MINLEN 60 is the smallest legal Ethernet frame without FCS;
+ * anything shorter is a caller bug and is rejected rather than indicated.
+ * 8 slots is 12 KB in the adapter block -- shallow on purpose, so a consumer
+ * that stops reading shows up as RawBusy instead of silently eating frames.
+ * ==================================================================
+ */
+#define TS98_RAW_SLOTS   8
+#define TS98_RAW_FRAME   1536
+#define TS98_RAW_MINLEN  60
+
+typedef struct _TS98_INJECT_RAW {
+    ULONG         Len;                        /* valid bytes in Data */
+    ULONG         Id;                         /* echoed into LastId */
+    unsigned char Data[TS98_RAW_FRAME];
+} TS98_INJECT_RAW, *PTS98_INJECT_RAW;
+
+typedef struct _TS98_RAW_SLOT {
+    unsigned char Frame[TS98_RAW_FRAME];
+    ULONG         Len;                        /* bytes valid in Frame */
+    PNDIS_BUFFER  Buffer;                     /* persistent, describes Frame */
+    PNDIS_PACKET  Packet;                     /* persistent, one per slot */
+    volatile LONG Queued;                     /* 0 = free, 1 = awaiting DPC */
+} TS98_RAW_SLOT, *PTS98_RAW_SLOT;
+
+typedef struct _TS98_RAW_STATS {
+    ULONG RawInjected;                        /* accepted and queued */
+    ULONG RawIndicated;                       /* pushed up by the DPC */
+    ULONG RawBusy;                            /* slot-scan hits on a busy slot */
+    ULONG RawRejected;                        /* length out of range */
+    ULONG RawLastLen;                         /* last accepted length */
+    ULONG RawMaxLen;                          /* longest ever accepted */
+} TS98_RAW_STATS, *PTS98_RAW_STATS;
+
 /*
  * OID trace. A ring, not a histogram: the ORDER is the information. "ARP set
  * the filter and TCP/IP never queried media status" and "TCP/IP queried media
@@ -564,6 +627,16 @@ typedef struct _TS98_ADAPTER {
     NDIS_HANDLE    RecvPacketPool;
     NDIS_HANDLE    BufferPool;
     TS98_RX_SLOT   RxSlots[TS98_RX_SLOTS];
+    /* TSH5: the raw full-frame receive ring, its own pools, its own counters */
+    NDIS_HANDLE    RawBufferPool;
+    NDIS_HANDLE    RawPacketPool;
+    TS98_RAW_SLOT  RawSlots[TS98_RAW_SLOTS];
+    ULONG          RawInjected;
+    ULONG          RawIndicated;
+    ULONG          RawBusy;
+    ULONG          RawRejected;
+    ULONG          RawLastLen;
+    ULONG          RawMaxLen;
 } TS98_ADAPTER, *PTS98_ADAPTER;
 
 /* Payload we can accept, in bytes, excluding the Ethernet header. */
@@ -1071,6 +1144,33 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
 
             A->FramesIndicated++;
             S->Queued = 0;
+        }
+    }
+
+    /*
+     * TSH5: drain the raw ring after the canned one, from the SAME DPC. The
+     * indication call is identical; the only new thing is
+     * NdisAdjustBufferLength, and in this DDK that is a MACRO which assigns
+     * the buffer's length field (ndis.h:6626 / 6628 -- ByteCount or Length
+     * depending on the build), so it costs NO import and the 24-name gate
+     * still has to pass unchanged. It is what lets one persistent
+     * 1536-byte buffer describe a frame of whatever length we were given.
+     *
+     * Adjust immediately before indicating, every time: the buffer is
+     * persistent and shared by the slot, so its length is a per-indication
+     * property, not a per-slot one.
+     */
+    for (i = 0; i < TS98_RAW_SLOTS; i++) {
+        TS98_RAW_SLOT *R = &A->RawSlots[i];
+
+        if (R->Queued) {
+            NdisAdjustBufferLength(R->Buffer, R->Len);
+            NdisMIndicateReceivePacket(A->AdapterHandle,
+                                       &R->Packet,
+                                       1);
+            A->FramesIndicated++;
+            A->RawIndicated++;
+            R->Queued = 0;
         }
     }
 }
@@ -1653,6 +1753,116 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
             Ts98WriteUlong(Irp, Stack, queued ? 1ul : 0ul);
             Irp->IoStatus.Status      = STATUS_SUCCESS;
 
+        } else if (Code == TS98_IOC_INJECT_RAW) {
+            ULONG InLen = Stack->Parameters.DeviceIoControl.InputBufferLength;
+            PTS98_INJECT_RAW Req = (PTS98_INJECT_RAW)Irp->AssociatedIrp.SystemBuffer;
+            PTS98_ADAPTER A = Ts98CurrentAdapter;
+            BOOLEAN queued = FALSE;
+            ULONG need;
+
+            /*
+             * The length test is deliberately NOT sizeof(TS98_INJECT_RAW):
+             * that is 1544 and would demand a full slot for a 60-byte frame.
+             * METHOD_BUFFERED has already copied InLen bytes in, so what must
+             * be present is the header plus however much the caller says is
+             * valid -- and Len is range-checked before it is ever used as a
+             * loop bound, so a hostile or buggy caller cannot walk past the
+             * buffer the I/O manager allocated.
+             */
+            need = (ULONG)(sizeof(ULONG) * 2 + TS98_RAW_MINLEN);
+            if (Req == NULL || InLen < need) {
+                Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            if (A == NULL) {
+                Irp->IoStatus.Status = STATUS_DEVICE_NOT_READY;
+                break;
+            }
+            if (Req->Len < TS98_RAW_MINLEN || Req->Len > TS98_RAW_FRAME) {
+                A->RawRejected++;
+                Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            {
+                ULONG i;
+                /*
+                 * Queueing is copied from the proven INJECT_V2 path on
+                 * purpose: reuse the slot's persistent descriptor (a fresh
+                 * NdisAllocatePacket per frame drained the pool, because 9x
+                 * protocols never return them), stamp the OOB header and
+                 * status, chain the persistent buffer, set Queued LAST, and
+                 * arm the receive timer from THIS context -- armed from
+                 * MiniportInitialize it never fires (docs/20 10.6n).
+                 */
+                for (i = 0; i < TS98_RAW_SLOTS; i++) {
+                    TS98_RAW_SLOT *R = &A->RawSlots[i];
+                    PNDIS_PACKET   Pkt;
+                    ULONG k;
+
+                    if (R->Queued != 0) {
+                        A->RawBusy++;
+                        continue;
+                    }
+                    Pkt = R->Packet;
+                    if (Pkt == NULL) {
+                        A->PacketPoolFails++;
+                        continue;
+                    }
+                    /*
+                     * Byte-at-a-time and capped by the validated Len: there
+                     * is no CRT memcpy to trust here, and this way a bad Len
+                     * cannot write outside the slot it is bounded by.
+                     */
+                    for (k = 0; k < Req->Len; k++) {
+                        R->Frame[k] = Req->Data[k];
+                    }
+                    R->Len = Req->Len;
+                    NdisReinitializePacket(Pkt);
+                    NDIS_SET_PACKET_HEADER_SIZE(Pkt, TS98_ETH_HLEN);
+                    NDIS_SET_PACKET_STATUS(Pkt, NDIS_STATUS_SUCCESS);
+                    NdisChainBufferAtFront(Pkt, R->Buffer);
+
+                    R->Queued   = 1;
+                    A->RawInjected++;
+                    A->RawLastLen = Req->Len;
+                    if (Req->Len > A->RawMaxLen) {
+                        A->RawMaxLen = Req->Len;
+                    }
+                    A->LastId = Req->Id;
+                    queued    = TRUE;
+                    break;
+                }
+                if (queued) {
+                    NdisSetTimer(&A->RecvTimer, 0);
+                }
+            }
+            /* Report QUEUED, not merely accepted -- same rule as every other
+             * inject here: a pass must not be confusable with a silent
+             * early return. */
+            Ts98WriteUlong(Irp, Stack, queued ? 1ul : 0ul);
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+
+        } else if (Code == TS98_IOC_RAWSTATS) {
+            ULONG OutLen = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+            PTS98_RAW_STATS RS = (PTS98_RAW_STATS)Irp->AssociatedIrp.SystemBuffer;
+            PTS98_ADAPTER A = Ts98CurrentAdapter;
+
+            if (RS == NULL || OutLen < sizeof(TS98_RAW_STATS)) {
+                Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            memset(RS, 0, sizeof(*RS));
+            if (A != NULL) {
+                RS->RawInjected  = A->RawInjected;
+                RS->RawIndicated = A->RawIndicated;
+                RS->RawBusy      = A->RawBusy;
+                RS->RawRejected  = A->RawRejected;
+                RS->RawLastLen   = A->RawLastLen;
+                RS->RawMaxLen    = A->RawMaxLen;
+            }
+            Irp->IoStatus.Information = sizeof(TS98_RAW_STATS);
+            Irp->IoStatus.Status      = STATUS_SUCCESS;
+
         } else if (Code == TS98_IOC_STATS2) {
             ULONG OutLen = Stack->Parameters.DeviceIoControl.OutputBufferLength;
             PTS98_STATS2 S2 = (PTS98_STATS2)Irp->AssociatedIrp.SystemBuffer;
@@ -2059,6 +2269,66 @@ NDIS_STATUS Ts98MiniportInitialize(
         }
     }
 
+    /*
+     * TSH5: the raw full-frame receive ring. Its own pools and its own
+     * descriptors, allocated once for the life of the bind, exactly like the
+     * canned ring -- including the partial-failure cleanup, because a failed
+     * Initialize means NDIS will NOT call Halt, so anything we allocated has
+     * to be given back here or it leaks in the kernel for the session.
+     *
+     * The buffer is described as TS98_RAW_FRAME bytes and its length is
+     * adjusted per indication in the DPC, so one descriptor serves every
+     * frame size.
+     */
+    Status = NDIS_STATUS_SUCCESS;
+    NdisAllocateBufferPool(&Status, &A->RawBufferPool, TS98_RAW_SLOTS);
+    if (Status != NDIS_STATUS_SUCCESS) {
+        return NDIS_STATUS_RESOURCES;
+    }
+
+    Status = NDIS_STATUS_SUCCESS;
+    NdisAllocatePacketPool(&Status, &A->RawPacketPool, TS98_RAW_SLOTS,
+                           PROTOCOL_RESERVED_SIZE_IN_PACKET);
+    if (Status != NDIS_STATUS_SUCCESS) {
+        NdisFreeBufferPool(A->RawBufferPool);
+        A->RawBufferPool = NULL;
+        return NDIS_STATUS_RESOURCES;
+    }
+
+    {
+        ULONG j;
+        for (j = 0; j < TS98_RAW_SLOTS; j++) {
+            TS98_RAW_SLOT *R = &A->RawSlots[j];
+
+            Status = NDIS_STATUS_SUCCESS;
+            NdisAllocateBuffer(&Status, &R->Buffer, A->RawBufferPool,
+                               (PVOID)R->Frame, TS98_RAW_FRAME);
+            if (Status == NDIS_STATUS_SUCCESS && R->Buffer != NULL) {
+                Status = NDIS_STATUS_SUCCESS;
+                NdisAllocatePacket(&Status, &R->Packet, A->RawPacketPool);
+            }
+            if (Status != NDIS_STATUS_SUCCESS || R->Buffer == NULL ||
+                R->Packet == NULL) {
+                ULONG k;
+                for (k = 0; k <= j; k++) {
+                    if (A->RawSlots[k].Packet != NULL) {
+                        NdisFreePacket(A->RawSlots[k].Packet);
+                        A->RawSlots[k].Packet = NULL;
+                    }
+                    if (A->RawSlots[k].Buffer != NULL) {
+                        NdisFreeBuffer(A->RawSlots[k].Buffer);
+                        A->RawSlots[k].Buffer = NULL;
+                    }
+                }
+                NdisFreeBufferPool(A->RawBufferPool);
+                A->RawBufferPool = NULL;
+                NdisFreePacketPool(A->RawPacketPool);
+                A->RawPacketPool = NULL;
+                return NDIS_STATUS_RESOURCES;
+            }
+        }
+    }
+
     return NDIS_STATUS_SUCCESS;
 }
 
@@ -2148,6 +2418,32 @@ VOID Ts98MiniportHalt(IN NDIS_HANDLE MiniportAdapterContext)
             S->Queued = 0;
         }
     }
+    /*
+     * TSH5: same discipline as the canned ring. Every raw slot owns its
+     * descriptor for the whole bind, so all TS98_RAW_SLOTS of them are ours
+     * to free here -- not just the ones still flagged queued. Indicated
+     * packets are the protocols' business, and by Halt NDIS is tearing the
+     * binding down, so they are left alone exactly as above.
+     */
+    {
+        ULONG i;
+        for (i = 0; i < TS98_RAW_SLOTS; i++) {
+            if (A->RawSlots[i].Packet != NULL) {
+                NdisFreePacket(A->RawSlots[i].Packet);
+            }
+            A->RawSlots[i].Packet = NULL;
+            A->RawSlots[i].Queued = 0;
+        }
+    }
+    if (A->RawBufferPool != NULL) {
+        NdisFreeBufferPool(A->RawBufferPool);
+        A->RawBufferPool = NULL;
+    }
+    if (A->RawPacketPool != NULL) {
+        NdisFreePacketPool(A->RawPacketPool);
+        A->RawPacketPool = NULL;
+    }
+
     if (A->BufferPool != NULL) {
         NdisFreeBufferPool(A->BufferPool);
         A->BufferPool = NULL;
