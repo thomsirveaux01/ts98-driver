@@ -1150,11 +1150,20 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
     /*
      * TSH5: drain the raw ring after the canned one, from the SAME DPC. The
      * indication call is identical; the only new thing is
-     * NdisAdjustBufferLength, and in this DDK that is a MACRO which assigns
-     * the buffer's length field (ndis.h:6626 / 6628 -- ByteCount or Length
-     * depending on the build), so it costs NO import and the 24-name gate
-     * still has to pass unchanged. It is what lets one persistent
-     * 1536-byte buffer describe a frame of whatever length we were given.
+     * NdisAdjustBufferLength.
+     *
+     * CORRECTION (2026-12-10, comment-only commit -- the installed TSH5 binary
+     * was built before this paragraph was fixed and its behaviour is
+     * unchanged). An earlier version of this comment said NdisAdjustBufferLength
+     * "is a MACRO ... so it costs NO import and the 24-name gate still has to
+     * pass unchanged". That was read off the WRONG BRANCH of ndis.h:6610-6630.
+     * Under our flag set (`#if BINARY_COMPATIBLE`) it is a PROTOTYPE, i.e. a
+     * real import; the `->ByteCount` / `->Length` macro forms live on the
+     * `#else` / NDIS_NT side. TSH5 therefore imports 25 names, not 24, and the
+     * extra one is `ndis.sys!NdisAdjustBufferLength`. Confirmed on 98 SE: TSH5
+     * loads and reports its build tag (RT1.LOG, tag 54534835 OK), and
+     * SoftEther's shipping 9x miniport imports the same symbol. The gate for
+     * TSH5 onward is 25. Do not "restore" 24.
      *
      * Adjust immediately before indicating, every time: the buffer is
      * persistent and shared by the slot, so its length is a per-indication

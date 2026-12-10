@@ -487,9 +487,20 @@ static unsigned short Checksum16(const unsigned char *p, int len)
 static const unsigned char RtOurMac[6]  = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x01 };
 static const unsigned char RtPeerMac[6] = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x02 };
 
-/* ARP REPLY, 42 bytes, from the peer to us. Injected first because the stack
- * cannot emit an IPv4 reply to a peer it has no MAC for -- Test I showed an
- * injected ARP reply does populate the cache. */
+/* ARP REPLY from the peer to us: 42 bytes of header, padded to the 60-byte
+ * Ethernet minimum, so 60 bytes on the wire.
+ *
+ * Injected first because the stack cannot emit an IPv4 reply to a peer it has
+ * no MAC for -- Test I showed an injected ARP reply does populate the cache.
+ *
+ * THE PADDING IS NOT COSMETIC. Measured 2026-12-10 (RT1.LOG): the unpadded
+ * 42-byte frame was refused by the driver with ERROR_INVALID_PARAMETER (87),
+ * because INJECT_RAW enforces TS98_RAW_MINLEN 60 -- both on the ioctl input
+ * length and on Req->Len. That is the driver being correct: 60 is the smallest
+ * legal Ethernet frame, and a real NIC pads every ARP packet to 60 before it
+ * hits the wire. The old canned 60-byte ARP frame in the INJECT_V2 path had
+ * been padded all along, which is why it worked and this did not. A 42-byte
+ * "raw" frame is a caller bug, and the caller was the caller. */
 static int BuildArpReply(unsigned char *f, const unsigned char peerIp[4],
                          const unsigned char ourIp[4])
 {
@@ -504,7 +515,8 @@ static int BuildArpReply(unsigned char *f, const unsigned char peerIp[4],
     f[28] = peerIp[0]; f[29] = peerIp[1]; f[30] = peerIp[2]; f[31] = peerIp[3];
     for (i = 0; i < 6; i++) f[32 + i] = RtOurMac[i];
     f[38] = ourIp[0];  f[39] = ourIp[1];  f[40] = ourIp[2];  f[41] = ourIp[3];
-    return 42;
+    for (i = 42; i < 60; i++) f[i] = 0;   /* Ethernet minimum-frame padding */
+    return 60;
 }
 
 /* ICMP ECHO REQUEST, 14 + 20 + 8 + payload bytes. The payload is a pattern,
@@ -984,6 +996,11 @@ int main(int argc, char **argv)
     foreign[0] = 10; foreign[1] = 99; foreign[2] = 0; foreign[3] = 99;
 
     Emit("=== ts98 frame sweep (Test H) ===\n");
+    /* The probe's own identity, in the log, separate from the driver tag it
+     * checks: SWP5's rt mode died on a 42-byte ARP frame, and the driver tag
+     * was identical in both builds, so the log alone could not say which
+     * probe produced it. Say which probe ran, every time. */
+    Emit("probe     SWP6  2026-12-10  (ARP inject padded to 60 bytes)\n");
     Emit("device    %s\n", TS98_DEV);
     Emit("our-ip    %u.%u.%u.%u\n", ourIp[0], ourIp[1], ourIp[2], ourIp[3]);
     Emit("foreign   %u.%u.%u.%u  (nobody answers this one)\n",
