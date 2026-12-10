@@ -501,11 +501,27 @@ static const unsigned char RtPeerMac[6] = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x02 }
  * hits the wire. The old canned 60-byte ARP frame in the INJECT_V2 path had
  * been padded all along, which is why it worked and this did not. A 42-byte
  * "raw" frame is a caller bug, and the caller was the caller. */
-static int BuildArpReply(unsigned char *f, const unsigned char peerIp[4],
-                         const unsigned char ourIp[4])
+static int BuildArpReplyDst(unsigned char *f, const unsigned char peerIp[4],
+                            const unsigned char ourIp[4], int bcast)
 {
     int i;
-    for (i = 0; i < 6; i++) { f[i] = RtOurMac[i]; f[6 + i] = RtPeerMac[i]; }
+    /*
+     * `bcast` picks the Ethernet destination. This is the one field on which
+     * the raw ARP reply differs from the CANNED mode-12 ARP reply that Test I
+     * proved does populate 98's ARP cache: ts98min.c sets dm = Ts98BcastMac
+     * for every ARP mode (line ~972), so the canned frame arrives broadcast
+     * and ours arrived unicast to our own MAC. Real ARP replies are unicast,
+     * so the raw choice is the theoretically correct one -- but docs/20 10.12
+     * already caught this stack making an L2-destination rule that the theory
+     * did not predict (a unicast-IP frame broadcast at L2 is dropped before IP
+     * input), so this is measured, not argued.
+     */
+    if (bcast) {
+        for (i = 0; i < 6; i++) f[i] = 0xFF;
+    } else {
+        for (i = 0; i < 6; i++) f[i] = RtOurMac[i];
+    }
+    for (i = 0; i < 6; i++) { f[6 + i] = RtPeerMac[i]; }
     f[12] = 0x08; f[13] = 0x06;
     f[14] = 0x00; f[15] = 0x01;              /* hardware = Ethernet */
     f[16] = 0x08; f[17] = 0x00;              /* protocol = IPv4     */
@@ -517,6 +533,14 @@ static int BuildArpReply(unsigned char *f, const unsigned char peerIp[4],
     f[38] = ourIp[0];  f[39] = ourIp[1];  f[40] = ourIp[2];  f[41] = ourIp[3];
     for (i = 42; i < 60; i++) f[i] = 0;   /* Ethernet minimum-frame padding */
     return 60;
+}
+
+/* The original entry point: unicast to our own MAC, the theoretically
+ * correct destination for an ARP REPLY. */
+static int BuildArpReply(unsigned char *f, const unsigned char peerIp[4],
+                         const unsigned char ourIp[4])
+{
+    return BuildArpReplyDst(f, peerIp, ourIp, 0);
 }
 
 /* ICMP ECHO REQUEST, 14 + 20 + 8 + payload bytes. The payload is a pattern,
@@ -889,6 +913,8 @@ int main(int argc, char **argv)
     int   rtMode = 0;        /* TSH5: inject a full frame, read the reply back */
     int   arpMode = 0;       /* SWP7: inject ONLY the ARP reply, then read */
     int   rawMode = 0;       /* SWP7: read the raw counters, inject nothing */
+    int   rtArpBcast = 0;    /* SWP9: raw ARP reply with a broadcast L2 dst */
+    int   rtArpCanned = 0;   /* SWP9: populate the cache with canned mode 12 */
     int   rtPayload = 1000;  /* ICMP payload bytes for the rt frame */
     int   haveCount = 0;     /* a bare number was given on the command line */
     char  peekTag[4] = "1";
@@ -966,6 +992,10 @@ int main(int argc, char **argv)
             arpMode = 1;
         } else if (_stricmp(argv[i], "raw") == 0) {
             rawMode = 1;
+        } else if (_stricmp(argv[i], "bcastarp") == 0) {
+            rtArpBcast = 1;
+        } else if (_stricmp(argv[i], "cannedarp") == 0) {
+            rtArpCanned = 1;
         } else if (argv[i][0] == 'p' || argv[i][0] == 'P') {
             /* p1 / p2 / p3 -- which PEEKn.LOG to write. 8.3-safe by
              * construction: at most 3 digits, and the name stays PEEKn.LOG. */
@@ -1016,7 +1046,7 @@ int main(int argc, char **argv)
      * checks: SWP5's rt mode died on a 42-byte ARP frame, and the driver tag
      * was identical in both builds, so the log alone could not say which
      * probe produced it. Say which probe ran, every time. */
-    Emit("probe     SWP8  2026-12-10  (rt injects pass real output pointers)\n");
+    Emit("probe     SWP9  2026-12-10  (rt +bcastarp / +cannedarp ARP variants)\n");
     Emit("device    %s\n", TS98_DEV);
     Emit("our-ip    %u.%u.%u.%u\n", ourIp[0], ourIp[1], ourIp[2], ourIp[3]);
     Emit("foreign   %u.%u.%u.%u  (nobody answers this one)\n",
@@ -1488,22 +1518,58 @@ int main(int argc, char **argv)
          * NULL/0 "could never see it at all". The lesson was already written
          * down here and the new rt code ignored it.
          */
+        Emit("  ARP method               %s\n",
+             rtArpCanned ? "CANNED INJECT_V2 mode 12 (the Test I path)"
+                         : (rtArpBcast ? "RAW, broadcast L2 destination"
+                                       : "RAW, unicast to our MAC"));
+
         memset(&rq, 0, sizeof(rq));
-        rq.Len = (ULONG)BuildArpReply(rq.Data, peer, ourIp);
-        rq.Id  = 0x52540001ul;
-        bytes  = 0;
         rtQueued = 0;
-        if (!DeviceIoControl(h, TS98_IOC_INJECT_RAW, &rq,
-                             (DWORD)(sizeof(ULONG) * 2 + rq.Len),
-                             &rtQueued, sizeof(rtQueued), &bytes, NULL)) {
-            Emit("\n  INJECT_RAW (ARP reply) FAILED GetLastError=%lu\n", GetLastError());
-            Emit("  Nothing after this line is evidence.\n");
-            CloseHandle(h);
-            return 1;
+        bytes    = 0;
+        if (rtArpCanned) {
+            /*
+             * The known-good ARP injection. Test I used this and the stack
+             * then emitted IPv4 frames with zero ARP requests, which is what
+             * "the cache got populated" means in practice. If THIS variant
+             * closes the round trip while the raw ones do not, the raw echo
+             * frame is fine and the fault is specific to how the raw ARP
+             * frame is delivered -- most likely its length: the raw path
+             * resizes one persistent 1536-byte buffer per indication with
+             * NdisAdjustBufferLength, and if that call does nothing on 98,
+             * every raw frame is indicated as 1536 bytes. IP input can live
+             * with that (it trusts the IP total-length field, and 1536 >=
+             * 1042), ARP is under no obligation to. That single hypothesis
+             * explains both halves of the SWP8 result.
+             */
+            if (!Inject(h, (ULONG)TS98_MODE_ARP_REPLY, ourIp, peer, 0x43410001ul,
+                        &rtQueued)) {
+                Emit("\n  canned INJECT_V2 ARP REPLY FAILED, GetLastError=%lu\n",
+                     GetLastError());
+                Emit("  Nothing after this line is evidence.\n");
+                CloseHandle(h);
+                return 1;
+            }
+            rq.Len = 0;   /* not a raw inject; the raw counters will not move */
+            Emit("\n  injected ARP REPLY (canned) queued=%lu\n",
+                 (unsigned long)rtQueued);
+        } else {
+            rq.Len = (ULONG)BuildArpReplyDst(rq.Data, peer, ourIp, rtArpBcast);
+            rq.Id  = 0x52540001ul;
+            if (!DeviceIoControl(h, TS98_IOC_INJECT_RAW, &rq,
+                                 (DWORD)(sizeof(ULONG) * 2 + rq.Len),
+                                 &rtQueued, sizeof(rtQueued), &bytes, NULL)) {
+                Emit("\n  INJECT_RAW (ARP reply) FAILED GetLastError=%lu\n", GetLastError());
+                Emit("  Nothing after this line is evidence.\n");
+                CloseHandle(h);
+                return 1;
+            }
+            Emit("  queued flag              %lu (1 = the driver took it)\n",
+                 (unsigned long)rtQueued);
         }
-        Emit("  queued flag              %lu (1 = the driver took it)\n",
-             (unsigned long)rtQueued);
-        Emit("\n  injected ARP REPLY       %lu bytes, accepted\n", (unsigned long)rq.Len);
+        if (rq.Len) {
+            Emit("  injected ARP REPLY       %lu bytes, accepted\n",
+                 (unsigned long)rq.Len);
+        }
         Sleep(500);
         if (RtDrain(h, 800, peer, &arpSawReply, &replyLen, &arpSawArp,
                     &g1, &e1) < 0) {
