@@ -887,6 +887,8 @@ int main(int argc, char **argv)
     int   peekMode = 0;
     int   pullMode = 0;      /* TSH4 phase 2: read frames OUT via READ_FRAME */
     int   rtMode = 0;        /* TSH5: inject a full frame, read the reply back */
+    int   arpMode = 0;       /* SWP7: inject ONLY the ARP reply, then read */
+    int   rawMode = 0;       /* SWP7: read the raw counters, inject nothing */
     int   rtPayload = 1000;  /* ICMP payload bytes for the rt frame */
     int   haveCount = 0;     /* a bare number was given on the command line */
     char  peekTag[4] = "1";
@@ -960,6 +962,10 @@ int main(int argc, char **argv)
              * egress interface, which is the whole question.
              */
             peekMode = 1;
+        } else if (_stricmp(argv[i], "arp") == 0) {
+            arpMode = 1;
+        } else if (_stricmp(argv[i], "raw") == 0) {
+            rawMode = 1;
         } else if (argv[i][0] == 'p' || argv[i][0] == 'P') {
             /* p1 / p2 / p3 -- which PEEKn.LOG to write. 8.3-safe by
              * construction: at most 3 digits, and the name stays PEEKn.LOG. */
@@ -993,6 +999,16 @@ int main(int argc, char **argv)
         strncat(TS98_LOG_BUF, peekTag, 3);
         strncat(TS98_LOG_BUF, ".LOG", 4);
     }
+    if (arpMode) {
+        strcpy(TS98_LOG_BUF, "C:\\TS98\\AP");
+        strncat(TS98_LOG_BUF, peekTag, 3);
+        strncat(TS98_LOG_BUF, ".LOG", 4);
+    }
+    if (rawMode) {
+        strcpy(TS98_LOG_BUF, "C:\\TS98\\RW");
+        strncat(TS98_LOG_BUF, peekTag, 3);
+        strncat(TS98_LOG_BUF, ".LOG", 4);
+    }
     foreign[0] = 10; foreign[1] = 99; foreign[2] = 0; foreign[3] = 99;
 
     Emit("=== ts98 frame sweep (Test H) ===\n");
@@ -1000,7 +1016,7 @@ int main(int argc, char **argv)
      * checks: SWP5's rt mode died on a 42-byte ARP frame, and the driver tag
      * was identical in both builds, so the log alone could not say which
      * probe produced it. Say which probe ran, every time. */
-    Emit("probe     SWP6  2026-12-10  (ARP inject padded to 60 bytes)\n");
+    Emit("probe     SWP7  2026-12-10  (+arp / +raw isolation modes)\n");
     Emit("device    %s\n", TS98_DEV);
     Emit("our-ip    %u.%u.%u.%u\n", ourIp[0], ourIp[1], ourIp[2], ourIp[3]);
     Emit("foreign   %u.%u.%u.%u  (nobody answers this one)\n",
@@ -1296,6 +1312,109 @@ int main(int argc, char **argv)
             Emit("  sent, complete and in order, with nothing lost. That is the\n");
             Emit("  read side of a tun.Device.\n");
         }
+        CloseHandle(h);
+        return 0;
+    }
+
+    /* ==================================================================
+     * SWP7 -- THE TWO ISOLATION MODES.
+     *
+     * Why they exist. SWP6's first round-trip run (RT2.LOG) stopped dead at
+     * its very first inject: the log's last line is "raw stats before ... 0
+     * 0 0 0" and the guest answered "SWP6 caused an invalid page fault in
+     * module KERNEL32.DLL at 0167:bffa9332, EAX=00000000". Nothing after the
+     * INJECT_RAW call executed. That one fact does not separate three very
+     * different stories, and they need three different fixes:
+     *
+     *   (a) the ioctl itself faulted on the way in;
+     *   (b) the driver queued the frame and the receive DPC faulted while
+     *       indicating it -- the first time that DPC branch has ever run;
+     *   (c) the indication succeeded and the fault is downstream, inside
+     *       98's own ARP / IP input.
+     *
+     * The driver's raw counters live in the ADAPTER block and outlive a
+     * user-mode crash, so a second process can read what the crashed one
+     * actually managed to do:
+     *
+     *   injected 0, rejected 0   -> the ioctl never reached the queue
+     *   injected 1, indicated 0  -> queued; the DPC never pushed it up
+     *   injected 1, indicated 1  -> we handed it to the stack; the fault is
+     *                              below us, in 98's input path
+     *
+     * `arp` injects the ARP reply and NOTHING else, so a crash there is
+     * about a 60-byte ARP frame and not about the 1042-byte echo frame.
+     * `raw` injects nothing at all; it only reads. Run `raw` after a crash.
+     * ================================================================== */
+    if (rawMode) {
+        TS98_RAW_STATS rs;
+
+        Emit("\nmode                    RAW COUNTERS ONLY (injects nothing)\n");
+        memset(&rs, 0, sizeof(rs));
+        bytes = 0;
+        if (DeviceIoControl(h, TS98_IOC_RAWSTATS, NULL, 0, &rs, sizeof(rs),
+                            &bytes, NULL)) {
+            Emit("  injected                 %lu\n", (unsigned long)rs.RawInjected);
+            Emit("  indicated                %lu\n", (unsigned long)rs.RawIndicated);
+            Emit("  busy                     %lu\n", (unsigned long)rs.RawBusy);
+            Emit("  rejected                 %lu\n", (unsigned long)rs.RawRejected);
+            Emit("  last frame length        %lu\n", (unsigned long)rs.RawLastLen);
+            Emit("  longest frame accepted   %lu\n", (unsigned long)rs.RawMaxLen);
+            Emit("  indicated minus injected %ld\n",
+                 (long)rs.RawIndicated - (long)rs.RawInjected);
+        } else {
+            Emit("  RAWSTATS failed, GetLastError=%lu\n", GetLastError());
+        }
+        Emit("\n  These are the driver's counters since it loaded, not this\n");
+        Emit("  process's. They survive a user-mode crash, which is the whole\n");
+        Emit("  point of running this after something else died.\n");
+        CloseHandle(h);
+        return 0;
+    }
+
+    if (arpMode) {
+        TS98_INJECT_RAW rq;
+        TS98_RAW_STATS  rs;
+        unsigned char   peer[4];
+        ULONG           queuedByte = 0, qb = 0;
+
+        peer[0] = 10; peer[1] = 99; peer[2] = 0; peer[3] = 2;
+
+        Emit("\nmode                    ARP ONLY (one 60-byte frame, then read)\n");
+        Emit("  peer                   10.99.0.2 / 02-54-39-38-00-02\n");
+
+        memset(&rq, 0, sizeof(rq));
+        rq.Len = (ULONG)BuildArpReply(rq.Data, peer, ourIp);
+        rq.Id  = 0x41520001ul;
+        Emit("  ARP reply frame        %lu bytes\n", (unsigned long)rq.Len);
+        Emit("  ioctl input length     %lu bytes\n",
+             (unsigned long)(sizeof(ULONG) * 2 + rq.Len));
+        Emit("  calling INJECT_RAW ...\n");
+
+        bytes = 0;
+        if (!DeviceIoControl(h, TS98_IOC_INJECT_RAW, &rq,
+                             (DWORD)(sizeof(ULONG) * 2 + rq.Len),
+                             &queuedByte, sizeof(queuedByte), &qb, NULL)) {
+            Emit("  INJECT_RAW FAILED, GetLastError=%lu\n", GetLastError());
+        } else {
+            Emit("  INJECT_RAW returned OK, queued=%lu\n", (unsigned long)queuedByte);
+        }
+
+        Emit("  --- raw stats read straight after the inject ---\n");
+        memset(&rs, 0, sizeof(rs));
+        bytes = 0;
+        if (DeviceIoControl(h, TS98_IOC_RAWSTATS, NULL, 0, &rs, sizeof(rs),
+                            &bytes, NULL)) {
+            Emit("  injected                 %lu\n", (unsigned long)rs.RawInjected);
+            Emit("  indicated                %lu\n", (unsigned long)rs.RawIndicated);
+            Emit("  busy                     %lu\n", (unsigned long)rs.RawBusy);
+            Emit("  rejected                 %lu\n", (unsigned long)rs.RawRejected);
+            Emit("  last frame length        %lu\n", (unsigned long)rs.RawLastLen);
+        } else {
+            Emit("  RAWSTATS failed, GetLastError=%lu\n", GetLastError());
+        }
+        Emit("\n  If this run DIES after printing \"calling INJECT_RAW\" and a\n");
+        Emit("  later `raw` run shows injected=1, the fault is in the receive\n");
+        Emit("  DPC or below it -- not in the ioctl on the way in.\n");
         CloseHandle(h);
         return 0;
     }
