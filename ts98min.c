@@ -95,6 +95,9 @@
  * ================================================================== */
 
 /* The probe refuses to trust a driver whose tag it did not ask for. */
+/* MUST be bumped together with TS98_BUILD_TAG in ts98sweep.c -- the probe
+ * aborts on a mismatch, and on 2026-12-10 a bump made only here caused the
+ * first TSH4 pull run to be thrown away as "INVALID". */
 #define TS98_BUILD_TAG    0x54534834ul      /* 'T' 'S' 'H' '4' */
 /*
  * TSH4 = TSH3 + a full-frame DELIVERY ring and one IOCTL to read it

@@ -125,7 +125,20 @@
 #error "TS98_IOC_SET_CAPTURE drifted from ts98min.c"
 #endif
 
-#define TS98_BUILD_TAG   0x54534833ul      /* 'T' 'S' 'H' '3' */
+/*
+ * BUILD TAG -- must equal TS98_BUILD_TAG in ts98min.c, VERBATIM.
+ *
+ * This constant lives in TWO files and nothing enforces that they agree. On
+ * 2026-12-10 the driver was bumped to TSH4 and this one was left at TSH3, so
+ * the first pull run against the new driver printed "VERDICT: INVALID. The
+ * loaded driver is not the build this probe was written against" and aborted
+ * -- a false negative caused entirely by the instrument. The log proved it:
+ * the driver reported 54534834 (TSH4) and was in fact the staged build.
+ *
+ * Bump BOTH files, in the same edit, every time the driver's tag changes.
+ * The check itself stays fatal: its whole job is to catch a stale .sys.
+ */
+#define TS98_BUILD_TAG   0x54534834ul      /* 'T' 'S' 'H' '4' == ts98min.c */
 
 #define TS98_MODE_ARP_REQ          0
 #define TS98_MODE_ICMP_ECHO        1

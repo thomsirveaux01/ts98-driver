@@ -43,6 +43,12 @@ Closed, on emulated 98 SE (P II Klamath, no SSE):
 - **Transmit:** a locally originated `ping` reaches `MiniportSend` — 4 ARP
   requests, and after `arp -s` 4 unicast ICMP echo-request frames with the
   correct source MAC. `FramesSent` tracks the capture ring 1:1.
+- **Transmit all the way out to user mode (TSH4, 2026-12-10):** a user process
+  called `TS98_IOC_READ_FRAME` and received **every** frame the stack sent —
+  6 sent, 6 delivered, 0 dropped, 0 out of order, 0 duplicates, 0 truncated —
+  ARP requests and unicast ICMP echo requests decoded correctly. Outbound slots
+  are 1536 B, so **the outbound path is already full-MTU capable**. That is the
+  read side of a `tun.Device`.
 - A userspace device object (`NdisMRegisterDevice`, `\\.\TS98MINIPORT`) works on
   9x, contrary to what current Microsoft docs claim.
 
@@ -50,6 +56,7 @@ Open:
 
 - **Inbound frames are capped at 60 bytes.** `TS98_FRAME_LEN` is 60 and receive
   slots are that size, so injection cannot yet deliver a ~1400-byte game packet.
+  This is now the single blocking item in this tree — outbound is done.
 - **MTU.** `TS98_MTU` is 1500; the tunnel is ~1280. 98 reads the interface MTU
   from `OID_GEN_MAXIMUM_TOTAL_SIZE`.
 - **The read side is polled**, not pending-IRP driven. `READ_FRAME` hands out one
@@ -171,3 +178,13 @@ The measured reasoning behind all of this, including the failures and why the
 WAN/RAS approach was abandoned, is in the project's
 `docs/20-wdm-driver-research.md`, which is **not in this repo** — project notes
 are kept off GitHub.
+
+## Build-tag discipline (a false negative that cost a run)
+
+`TS98_BUILD_TAG` is defined **twice**: in `ts98min.c` (what the driver reports)
+and in `ts98sweep.c` (what the probe will accept). Nothing makes them agree. On
+2026-12-10 the driver was bumped to TSH4 and the probe was left at TSH3, so the
+first pull run against the new driver aborted with *"the loaded driver is not the
+build this probe was written against"* — the driver was correct and the probe was
+wrong. Bump both, in the same edit, every time. The check stays fatal: catching a
+stale `.sys` is worth one wasted run.
