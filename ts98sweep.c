@@ -1,0 +1,1431 @@
+/*
+ * ts98sweep.c -- one guest run, every frame shape, and the BYTES read back.
+ *
+ * WHY THIS EXISTS RATHER THAN ANOTHER RUN OF T98PROBE
+ *
+ * Test G settled the platform question: an injected ARP request crossed the
+ * NDIS/protocol boundary and the stack answered it, 10 in / 10 out against a
+ * +0 idle baseline (docs/20 sec.10.10). An ICMP echo on the SAME code path -
+ * same IOCTL, same queue, same DPC, same packet form - still gets sent +0. So
+ * the difference is in the frame bytes, and "did it reply, yes or no" is no
+ * longer a fine enough question to find which byte.
+ *
+ * This tool does three things T98PROBE cannot:
+ *
+ *   1. It injects a MATRIX of frame shapes in one run. Guest cycles are the
+ *      expensive resource; variants are nearly free.
+ *   2. It reads back what the OS actually transmitted. "sent +1" was an
+ *      inference that the stack replied; this shows the frame.
+ *   3. It dumps the driver's OID trace, which is the first direct evidence of
+ *      whether TCP/IP is talking to this adapter at all or only ARP is.
+ *
+ * ATTRIBUTION WITHOUT IDLE GAPS
+ *
+ * Every variant gets its OWN peer address, 10.99.0.(20+n). Anything the stack
+ * sends in answer names that address, so a reply identifies the variant that
+ * caused it and variants do not have to be separated by quiet windows. The
+ * single idle baseline at the start still covers the background rate.
+ *
+ * THE GATES ARE NOT DECORATION
+ *
+ * The ARP control (variant 0) and the negative controls (bad IP checksum,
+ * TTL 0, who-has-for-a-stranger) are what make the rest readable. If the
+ * control fails, the run measured nothing. If a NEGATIVE control gets a reply,
+ * the counter is measuring something other than replies and every positive
+ * number in the run is void. The tool says which gate failed instead of
+ * printing a verdict.
+ *
+ * USAGE
+ *   T98SWEEP <our-ip.a.b.c> [nocap] [count]
+ *   T98SWEEP <our-ip> peek [p1|p2|p3]     read-only baseline (rung 8)
+ *   T98SWEEP <our-ip> pull [p1|p2|p3] [secs]  phase 2: pull frames OUT of the
+ *                                            driver via READ_FRAME, spawning
+ *                                            its own ping/arp traffic
+ *
+ *     our-ip  the address the ts98 adapter actually holds (check ipconfig
+ *             FIRST - every variant is aimed at it, and if it is wrong every
+ *             negative result in the run is meaningless)
+ *     nocap   do not enable outbound frame capture, if you want the run
+ *             without the one new kernel behaviour this driver added
+ *     count   injects per variant, default 3
+ *
+ * Written for Windows 98 SE. A-strings only: the W-suffixed exports are #120
+ * stubs on 9x. Static CRT so the guest's msvcrt.dll version is irrelevant.
+ */
+
+#include <windows.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef FILE_DEVICE_UNKNOWN
+#define FILE_DEVICE_UNKNOWN 0x00000022
+#endif
+#ifndef METHOD_BUFFERED
+#define METHOD_BUFFERED 0
+#endif
+#ifndef FILE_ANY_ACCESS
+#define FILE_ANY_ACCESS 0
+#endif
+#ifndef CTL_CODE
+#define CTL_CODE(DeviceType, Function, Method, Access) \
+    (((DeviceType) << 16) | ((Access) << 14) | ((Function) << 2) | (Method))
+#endif
+
+#define TS98_IOC_INJECT      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_STATS       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_CONTROL     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_INJECT_ARP  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_INJECT_V2   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x80B, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_STATS2      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x80D, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_READ_RING   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x80F, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_READ_OIDLOG CTL_CODE(FILE_DEVICE_UNKNOWN, 0x811, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_SET_CAPTURE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x813, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_READ_FRAME  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x815, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+/*
+ * Tripwires. Every one of these was derived from ts98min.c rather than
+ * remembered, because the first draft of the original probe hardcoded an IOCTL
+ * code on a wrong belief about FILE_DEVICE_UNKNOWN and it would have been
+ * refused exactly like a genuine dispatch failure.
+ */
+#if TS98_IOC_INJECT      != 0x00222004UL
+#error "TS98_IOC_INJECT drifted from ts98min.c"
+#endif
+#if TS98_IOC_STATS       != 0x0022200CUL
+#error "TS98_IOC_STATS drifted from ts98min.c"
+#endif
+#if TS98_IOC_INJECT_V2   != 0x0022202CUL
+#error "TS98_IOC_INJECT_V2 drifted from ts98min.c"
+#endif
+#if TS98_IOC_STATS2      != 0x00222034UL
+#error "TS98_IOC_STATS2 drifted from ts98min.c"
+#endif
+#if TS98_IOC_READ_RING   != 0x0022203CUL
+#error "TS98_IOC_READ_RING drifted from ts98min.c"
+#endif
+#if TS98_IOC_READ_FRAME  != 0x00222054UL
+#error "TS98_IOC_READ_FRAME drifted from ts98min.c"
+#endif
+#if TS98_IOC_READ_OIDLOG != 0x00222044UL
+#error "TS98_IOC_READ_OIDLOG drifted from ts98min.c"
+#endif
+#if TS98_IOC_SET_CAPTURE != 0x0022204CUL
+#error "TS98_IOC_SET_CAPTURE drifted from ts98min.c"
+#endif
+
+#define TS98_BUILD_TAG   0x54534833ul      /* 'T' 'S' 'H' '3' */
+
+#define TS98_MODE_ARP_REQ          0
+#define TS98_MODE_ICMP_ECHO        1
+#define TS98_MODE_ICMP_UNI_OURMAC  2
+#define TS98_MODE_ICMP_SRC_PEER    3
+#define TS98_MODE_ICMP_BADIPCSUM   4
+#define TS98_MODE_ICMP_BADICMPSUM  5
+#define TS98_MODE_ICMP_TTL0        6
+#define TS98_MODE_ICMP_TTL1        7
+#define TS98_MODE_PROTO253         8
+#define TS98_MODE_TCP_SYN139       9
+#define TS98_MODE_UDP7             10
+#define TS98_MODE_ARP_REQ_FOREIGN  11
+#define TS98_MODE_ARP_REPLY        12
+
+#define TS98_TX_RING   24
+#define TS98_TX_SNAP   64
+#define TS98_TXQ       8      /* TSH4 delivery ring -- must match ts98min.c */
+#define TS98_TXQ_FRAME 1536
+#define TS98_OIDLOG    64
+
+typedef struct _TS98_INJECT_REQ2 {
+    unsigned char DstAddr[4];
+    unsigned char SrcAddr[4];
+    ULONG Id;
+    ULONG Mode;
+    unsigned char DstMac[6];
+    unsigned char Pad0[2];
+    unsigned char SrcMac[6];
+    unsigned char Pad1[2];
+    ULONG Flags;
+    ULONG Reserved2;
+} TS98_INJECT_REQ2;
+
+typedef struct _TS98_STATS2 {
+    ULONG BuildTag;
+    ULONG FramesIndicated;
+    ULONG FramesSent;
+    ULONG LastId;
+    ULONG PacketFilter;
+    ULONG FilterSetCount;
+    ULONG MediaQueryCount;
+    ULONG ReturnPacketCount;
+    ULONG PacketPoolFails;
+    ULONG OidQueryCount;
+    ULONG OidSetCount;
+    ULONG SendCaptureCount;
+    ULONG SendCaptureMisses;
+    ULONG CaptureEnabled;
+    ULONG MediaState;
+    ULONG TxTotal;
+    /* TSH4: these four were Reserved[4]. Same size, so a TSH3 driver's
+     * STATS2 still lands correctly -- it just leaves them zero. */
+    ULONG TxqDepth;
+    ULONG TxqDelivered;
+    ULONG TxqDrops;
+    ULONG TxqFails;
+} TS98_STATS2;
+
+typedef struct _TS98_TX_ENTRY {
+    ULONG         Seq;
+    ULONG         Len;
+    ULONG         Truncated;
+    ULONG         Reserved;
+    unsigned char Bytes[TS98_TX_SNAP];
+} TS98_TX_ENTRY;
+
+typedef struct _TS98_RING_DUMP {
+    ULONG         Total;
+    ULONG         Entries;
+    TS98_TX_ENTRY E[TS98_TX_RING];
+} TS98_RING_DUMP;
+
+typedef struct _TS98_OID_ENTRY {
+    ULONG Oid;
+    ULONG Dir;
+    ULONG Reserved;
+    ULONG Len;
+} TS98_OID_ENTRY;
+
+typedef struct _TS98_OID_DUMP {
+    ULONG          Total;
+    ULONG          Entries;
+    TS98_OID_ENTRY E[TS98_OIDLOG];
+} TS98_OID_DUMP;
+
+/*
+ * TSH4 TS98_IOC_READ_FRAME output -- one complete frame per call, pulled off
+ * the driver's delivery ring. This is the shape a Go tun.Device will wrap, so
+ * getting it right here is the ABI decision, not an implementation detail.
+ */
+typedef struct _TS98_FRAME_OUT {
+    ULONG         Seq;
+    ULONG         Len;
+    ULONG         Truncated;
+    ULONG         Gap;
+    ULONG         TxTotal;
+    ULONG         Delivered;
+    ULONG         Drops;
+    ULONG         Reserved;
+    unsigned char Data[TS98_TXQ_FRAME];
+} TS98_FRAME_OUT;
+
+/*
+ * Size pins. The driver builds /Zp8 and this does not, so any disagreement
+ * about layout fails the build instead of producing a run whose numbers mean
+ * nothing. A negative array length is not valid C.
+ */
+typedef char pin_inject2[(sizeof(TS98_INJECT_REQ2) == 40)    ? 1 : -1];
+typedef char pin_stats2 [(sizeof(TS98_STATS2)      == 80)    ? 1 : -1];
+typedef char pin_txent  [(sizeof(TS98_TX_ENTRY)    == 80)    ? 1 : -1];
+typedef char pin_ring   [(sizeof(TS98_RING_DUMP)   == 1928)  ? 1 : -1];
+typedef char pin_oident [(sizeof(TS98_OID_ENTRY)   == 16)    ? 1 : -1];
+typedef char pin_oidlog [(sizeof(TS98_OID_DUMP)    == 1032)  ? 1 : -1];
+typedef char pin_frame  [(sizeof(TS98_FRAME_OUT)   == 1568)  ? 1 : -1];
+
+static const char *TS98_DEV = "\\\\.\\TS98MINIPORT";
+/* Mutable so `peek` mode can write its own file. TS98_LOG points into the
+ * buffer, so strcpy-ing into the buffer redirects every later Emit. */
+static char TS98_LOG_BUF[64] = "C:\\TS98\\T98SWEEP.LOG";
+static const char *TS98_LOG = TS98_LOG_BUF;
+
+/*
+ * Open, append, close, every line. A persistent FILE* loses everything on a
+ * blue screen because FAT writes the directory entry lazily, and this probe
+ * runs against a driver that has blue-screened before. A log that reads as
+ * zero bytes after a crash is worse than no log, because it looks like the
+ * program never ran.
+ */
+static void Emit(const char *fmt, ...)
+{
+    va_list ap;
+    FILE   *f;
+
+    va_start(ap, fmt); vprintf(fmt, ap);  va_end(ap);
+    fflush(stdout);
+
+    f = fopen(TS98_LOG, "at");
+    if (f != NULL) {
+        va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
+        fclose(f);
+    }
+}
+
+static int ParseAddr(const char *s, unsigned char out[4])
+{
+    int i;
+    for (i = 0; i < 4; i++) {
+        long v;
+        const char *end;
+        if (*s < '0' || *s > '9') return 0;
+        v = strtol(s, (char **)&end, 10);
+        if (end == s || v < 0 || v > 255) return 0;
+        out[i] = (unsigned char)v;
+        s = end;
+        if (i < 3) {
+            if (*s != '.') return 0;
+            s++;
+        }
+    }
+    return (*s == '\0') ? 1 : 0;
+}
+
+static void PeerFor(int variant, unsigned char out[4])
+{
+    out[0] = 10; out[1] = 99; out[2] = 0;
+    out[3] = (unsigned char)(20 + variant);
+}
+
+/* ------------------------------------------------------------------ */
+/* decoding                                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * OID values taken from this DDK's own inc\w2k\ntddndis.h (lines 115-135 and
+ * 232-236), not from memory and not from current Microsoft docs. OID names are
+ * not printed raw because a hex value the reader has to look up is a value
+ * nobody reads.
+ */
+typedef struct { ULONG oid; const char *name; } OIDNAME;
+
+static const OIDNAME OidNames[] = {
+    { 0x00010101UL, "GEN_SUPPORTED_LIST"        },
+    { 0x00010102UL, "GEN_HARDWARE_STATUS"       },
+    { 0x00010103UL, "GEN_MEDIA_SUPPORTED"       },
+    { 0x00010104UL, "GEN_MEDIA_IN_USE"          },
+    { 0x00010105UL, "GEN_MAXIMUM_LOOKAHEAD"     },
+    { 0x00010106UL, "GEN_MAXIMUM_FRAME_SIZE"    },
+    { 0x00010107UL, "GEN_LINK_SPEED"            },
+    { 0x00010108UL, "GEN_TRANSMIT_BUFFER_SPACE" },
+    { 0x00010109UL, "GEN_RECEIVE_BUFFER_SPACE"  },
+    { 0x0001010AUL, "GEN_TRANSMIT_BLOCK_SIZE"   },
+    { 0x0001010BUL, "GEN_RECEIVE_BLOCK_SIZE"    },
+    { 0x0001010EUL, "GEN_CURRENT_PACKET_FILTER" },
+    { 0x0001010FUL, "GEN_CURRENT_LOOKAHEAD"     },
+    { 0x00010111UL, "GEN_MAXIMUM_TOTAL_SIZE"    },
+    { 0x00010112UL, "GEN_PROTOCOL_OPTIONS"      },
+    { 0x00010113UL, "GEN_MAC_OPTIONS"           },
+    { 0x00010114UL, "GEN_MEDIA_CONNECT_STATUS"  },
+    { 0x01010101UL, "802_3_PERMANENT_ADDRESS"   },
+    { 0x01010102UL, "802_3_CURRENT_ADDRESS"     },
+    { 0x01010103UL, "802_3_MULTICAST_LIST"      },
+    { 0x01010104UL, "802_3_MAXIMUM_LIST_SIZE"   },
+    { 0x01010105UL, "802_3_MAC_OPTIONS"         },
+    { 0UL, NULL }
+};
+
+static const char *OidName(ULONG oid)
+{
+    int i;
+    for (i = 0; OidNames[i].name != NULL; i++) {
+        if (OidNames[i].oid == oid) {
+            return OidNames[i].name;
+        }
+    }
+    return NULL;
+}
+
+static void DumpHex(const char *label, const unsigned char *b, UINT n)
+{
+    char  line[512];
+    char  piece[8];
+    UINT  i, used = 0;
+
+    if (n > TS98_TX_SNAP) n = TS98_TX_SNAP;   /* the whole captured snapshot */
+    used += (UINT)strlen(strcpy(line, label));
+    for (i = 0; i < n; i++) {
+        sprintf(piece, "%02X%s", b[i], (i + 1 == n) ? "" : " ");
+        if (used + strlen(piece) + 1 < sizeof(line)) {
+            used += (UINT)strlen(strcat(line, piece));
+        }
+    }
+    Emit("%s\n", line);
+}
+
+static void DecodeFrame(const TS98_TX_ENTRY *e)
+{
+    const unsigned char *b = e->Bytes;
+    UINT type;
+
+    if (e->Len < 14) {
+        Emit("      seq %lu  SHORT FRAME %lu bytes\n", e->Seq, e->Len);
+        return;
+    }
+    type = (UINT)(((UINT)b[12] << 8) | (UINT)b[13]);
+
+    if (type == 0x0806 && e->Len >= 42) {
+        UINT oper = (UINT)(((UINT)b[20] << 8) | (UINT)b[21]);
+        Emit("      seq %lu  ARP %s  sender %u.%u.%u.%u  target %u.%u.%u.%u\n",
+             e->Seq, (oper == 1) ? "REQUEST" : (oper == 2) ? "REPLY" : "other",
+             b[28], b[29], b[30], b[31], b[38], b[39], b[40], b[41]);
+        return;
+    }
+    if (type == 0x0800 && e->Len >= 34) {
+        UINT proto = b[23];
+        UINT ihl   = (UINT)(b[14] & 0x0F) * 4u;
+        Emit("      seq %lu  IPv4 proto=%u ttl=%u  %u.%u.%u.%u -> %u.%u.%u.%u",
+             e->Seq, proto, b[22],
+             b[26], b[27], b[28], b[29], b[30], b[31], b[32], b[33]);
+        if (proto == 1 && e->Len >= (UINT)(14 + ihl + 2)) {
+            Emit("  ICMP type=%u code=%u", b[14 + ihl], b[14 + ihl + 1]);
+        } else if (proto == 6 && e->Len >= (UINT)(14 + ihl + 14)) {
+            const unsigned char *t = &b[14 + ihl];
+            Emit("  TCP %u->%u flags=0x%02X%s",
+                 (UINT)(((UINT)t[0] << 8) | t[1]),
+                 (UINT)(((UINT)t[2] << 8) | t[3]),
+                 t[13],
+                 (t[13] & 0x04) ? " RST" : ((t[13] & 0x02) ? " SYN" : ""));
+        } else if (proto == 17 && e->Len >= (UINT)(14 + ihl + 8)) {
+            const unsigned char *u = &b[14 + ihl];
+            Emit("  UDP %u->%u",
+                 (UINT)(((UINT)u[0] << 8) | u[1]),
+                 (UINT)(((UINT)u[2] << 8) | u[3]));
+        }
+        Emit("\n");
+        return;
+    }
+    /*
+     * mdls/unmapped come from the ring entry's Reserved field (low half = MDLs
+     * walked, high half = MDLs that would not map). They are printed because
+     * defect 5 was exactly this: a capture that reported 14 bytes and looked
+     * like the stack's answer rather than like our own first-buffer-only read.
+     * If mdls is 1 on a stack-built frame, the chain walk is not happening.
+     */
+    Emit("      seq %lu  ethertype 0x%04X, %lu bytes  mdls=%lu unmapped=%lu%s\n",
+         e->Seq, type, e->Len,
+         e->Reserved & 0xFFFFul, (e->Reserved >> 16) & 0xFFFFul,
+         e->Truncated ? "  TRUNCATED" : "");
+}
+
+/* ------------------------------------------------------------------ */
+/* the driver calls                                                    */
+/* ------------------------------------------------------------------ */
+
+static int GetStats2(HANDLE h, TS98_STATS2 *s)
+{
+    DWORD bytes = 0;
+    memset(s, 0, sizeof(*s));
+    if (!DeviceIoControl(h, TS98_IOC_STATS2, NULL, 0, s, sizeof(*s),
+                         &bytes, NULL)) {
+        Emit("  STATS2 failed, GetLastError=%lu\n", GetLastError());
+        return 0;
+    }
+    return 1;
+}
+
+static int Inject(HANDLE h, ULONG mode, const unsigned char dst[4],
+                  const unsigned char src[4], ULONG id, ULONG *queuedOut)
+{
+    TS98_INJECT_REQ2 req;
+    DWORD bytes = 0;
+    ULONG queuedByte = 0;
+
+    memset(&req, 0, sizeof(req));
+    req.DstAddr[0] = dst[0]; req.DstAddr[1] = dst[1];
+    req.DstAddr[2] = dst[2]; req.DstAddr[3] = dst[3];
+    req.SrcAddr[0] = src[0]; req.SrcAddr[1] = src[1];
+    req.SrcAddr[2] = src[2]; req.SrcAddr[3] = src[3];
+    req.Id   = id;
+    req.Mode = mode;
+    /* DstMac / SrcMac left zero: the driver uses the mode's own defaults, so
+     * the control variants come out byte-identical to Test G and Test F. */
+
+    /*
+     * Ask for the queued flag in a REAL output buffer. The first draft here
+     * passed NULL/0 and so could never see it at all.
+     *
+     * What the byte actually means, learned the hard way: an earlier driver
+     * set IoStatus.Information = 1 WITHOUT writing an output payload, and under
+     * METHOD_BUFFERED the I/O manager then copied one byte of SystemBuffer -
+     * which still held the caller's INPUT, since input 40 B > output 4 B and
+     * they share one buffer. T98PROBE's `queued=100` was therefore ten copies
+     * of the first byte of 10.99.0.1, not ten successful enqueues. The driver
+     * now writes the ULONG and reports the byte count it wrote, so 1 here
+     * really does mean "this frame went onto the indication queue".
+     */
+    *queuedOut = 0;
+    if (!DeviceIoControl(h, TS98_IOC_INJECT_V2, &req, sizeof(req),
+                         &queuedByte, sizeof(queuedByte), &bytes, NULL)) {
+        return 0;
+    }
+    *queuedOut = queuedByte;
+    return 1;
+}
+
+/*
+ * Read the transmit ring and print everything newer than *lastSeq, decoded AND
+ * as raw bytes. The hex is not decoration: the whole point of the run is to
+ * diff a frame that answered against mode 1 byte for byte, and a decoded line
+ * cannot do that.
+ *
+ * *arpReplies and *ipFrames count what was seen, so the ARP gate can be
+ * satisfied by an actual ARP REPLY rather than only by a counter moving.
+ */
+static void ShowNewFrames(HANDLE h, ULONG *lastSeq,
+                          int *arpReplies, int *ipFrames, int *echoReplies,
+                          int *arpRequests)
+{
+    TS98_RING_DUMP ring;
+    DWORD  bytes = 0;
+    ULONG  i, shown = 0;
+
+    memset(&ring, 0, sizeof(ring));
+    if (!DeviceIoControl(h, TS98_IOC_READ_RING, NULL, 0, &ring, sizeof(ring),
+                         &bytes, NULL)) {
+        Emit("      (READ_RING failed, GetLastError=%lu)\n", GetLastError());
+        return;
+    }
+    for (i = 0; i < ring.Entries; i++) {
+        if (ring.E[i].Seq > *lastSeq) {
+            UINT et = (ring.E[i].Len >= 14)
+                    ? (UINT)(((UINT)ring.E[i].Bytes[12] << 8) |
+                             (UINT)ring.E[i].Bytes[13])
+                    : 0;
+            DecodeFrame(&ring.E[i]);
+            DumpHex("      bytes:", ring.E[i].Bytes, ring.E[i].Len);
+            if (et == 0x0806 && ring.E[i].Len >= 22 &&
+                ring.E[i].Bytes[20] == 0 && ring.E[i].Bytes[21] == 2) {
+                (*arpReplies)++;
+            }
+            /* An ARP REQUEST out of the stack means it wanted to answer and
+             * could not resolve the next hop -- progress in the round-trip
+             * test, but not the same thing as an ARP REPLY. */
+            if (et == 0x0806 && ring.E[i].Len >= 22 &&
+                ring.E[i].Bytes[20] == 0 && ring.E[i].Bytes[21] == 1) {
+                (*arpRequests)++;
+            }
+            if (et == 0x0800) {
+                (*ipFrames)++;
+                /*
+                 * An ICMP ECHO REPLY (type 0) is the first thing this project
+                 * has ever asked the stack to actually build: it can only come
+                 * out of IP input -> ICMP -> routing -> ARP -> MiniportSend with
+                 * a resolved next hop. Counting it separately from "an IPv4
+                 * frame" is the difference between "something went out" and
+                 * "the reply we asked for went out".
+                 */
+                if (ring.E[i].Len >= 35 && ring.E[i].Bytes[23] == 1 &&
+                    ring.E[i].Bytes[14 + 4 * (UINT)(ring.E[i].Bytes[14] & 0x0F)]
+                        == 0) {
+                    (*echoReplies)++;
+                }
+            }
+            shown++;
+            *lastSeq = ring.E[i].Seq;
+        }
+    }
+    if (shown == 0) {
+        Emit("      (no new frames)\n");
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* the variant table                                                   */
+/* ------------------------------------------------------------------ */
+
+#define EXPECT_YES     1     /* a reply is required for the run to be valid */
+#define EXPECT_NO      0     /* a reply here means the counter is lying     */
+#define EXPECT_UNKNOWN 2     /* the actual question                         */
+#define EXPECT_INFO    3     /* informative either way, gates nothing       */
+
+typedef struct {
+    const char *name;
+    const char *hypothesis;
+    ULONG       mode;
+    int         expect;
+    int         foreignDst;   /* aim at an address we do NOT hold */
+} FRAMEVARIANT;
+
+/*
+ * NOT called VARIANT. <windows.h> pulls in the OLE Automation tagVARIANT, so
+ * `typedef struct {...} VARIANT` compiles right up to the first use and then
+ * produces "'name' is not a member of 'tagVARIANT'". Measured on this box:
+ * VC6, first build attempt. VC6 also then reports "Inject: too few actual
+ * parameters", because the call resolves to a completely different function.
+ * Every one of those errors is one name collision.
+ */
+static const FRAMEVARIANT Variants[] = {
+    { "ARP who-has US",
+      "control: Test G already answered this; if it fails now, nothing below "
+      "means anything",
+      TS98_MODE_ARP_REQ, EXPECT_YES, 0 },
+
+    { "ICMP echo, exactly as Test F",
+      "the anchor: this is the frame that has produced sent +0 six times",
+      TS98_MODE_ICMP_ECHO, EXPECT_UNKNOWN, 0 },
+
+    { "ICMP echo, eth dst = our own MAC",
+      "ANSWERED IN THE Test H RUN OF 2026-12-10: this was the only variant "
+      "that reached IP input, and the answer was yes - an L2 broadcast with a "
+      "directed IP destination is discarded. It is now the positive baseline, "
+      "and every non-anchor IP mode is built this way",
+      TS98_MODE_ICMP_UNI_OURMAC, EXPECT_UNKNOWN, 0 },
+
+    { "ICMP echo, eth src = peer MAC",
+      "single-variable diff against the variant above: destination is unicast "
+      "to us here too, so ONLY the source MAC differs. Asks whether the stack "
+      "objects to receiving a frame from its own station MAC",
+      TS98_MODE_ICMP_SRC_PEER, EXPECT_UNKNOWN, 0 },
+
+    { "ICMP echo, CORRUPT ip checksum",
+      "negative control: must stay silent. A reply here means the counter is "
+      "not counting replies and every positive number in this run is void",
+      TS98_MODE_ICMP_BADIPCSUM, EXPECT_NO, 0 },
+
+    { "ICMP echo, CORRUPT icmp checksum",
+      "separates 'IP input dropped it' from 'ICMP dropped it' - if this is "
+      "silent while proto-253 answers, IP input is fine",
+      TS98_MODE_ICMP_BADICMPSUM, EXPECT_NO, 0 },
+
+    { "ICMP echo, TTL 0",
+      "DEMOTED FROM NEGATIVE CONTROL 2026-12-10. It answered, and the frame "
+      "behind it was an ARP request for this variant's OWN source address, so "
+      "the stack really did take the packet. 'Discard TTL 0' is a ROUTER rule; a "
+      "host delivering a datagram to itself evidently does not police TTL on 98 "
+      "SE. The control was wrong, not the counter. Kept in the run because 'does "
+      "TTL affect local delivery' is still a question worth its answer",
+      TS98_MODE_ICMP_TTL0, EXPECT_INFO, 0 },
+
+    { "ICMP echo, TTL 1",
+      "still consumed locally, so it should behave exactly like TTL 64; if it "
+      "does not, the stack is reading our header differently than we write it",
+      TS98_MODE_ICMP_TTL1, EXPECT_UNKNOWN, 0 },
+
+    { "IPv4 proto 253, nothing above IP",
+      "THE KEY VARIANT. No ICMP, no TCP, no UDP, and no responder to fake - so "
+      "any reply can only have come out of IP input itself. Answers 'is IP "
+      "input reachable' with nothing above it to blame",
+      TS98_MODE_PROTO253, EXPECT_UNKNOWN, 0 },
+
+    { "TCP SYN to port 139",
+      "a third protocol with an answer guaranteed either way: SYN-ACK if "
+      "NetBIOS is listening, RST if not. Checksum left zero, so my arithmetic "
+      "cannot be the reason it fails",
+      TS98_MODE_TCP_SYN139, EXPECT_UNKNOWN, 0 },
+
+    { "UDP to port 7",
+      "INFORMATIONAL ONLY. Windows 98 runs no echo service, so a silence here "
+      "proves nothing about IP input - it is in the run for its frame shape, "
+      "not as evidence",
+      TS98_MODE_UDP7, EXPECT_INFO, 0 },
+
+    { "ARP who-has a STRANGER",
+      "negative control: asked about an address this adapter does not hold, so "
+      "there is no correct answer to give",
+      TS98_MODE_ARP_REQ_FOREIGN, EXPECT_NO, 1 },
+
+    { "ARP REPLY injection",
+      "does the stack accept an unsolicited reply and cache it - the path the "
+      "real tunnel will need for peer MAC learning",
+      TS98_MODE_ARP_REPLY, EXPECT_INFO, 0 },
+};
+
+#define NVARIANTS ((int)(sizeof(Variants) / sizeof(Variants[0])))
+
+/*
+ * Run a command line and walk away. CreateProcessA, never CreateProcessW: the
+ * W form is a #120 ERROR_CALL_NOT_IMPLEMENTED stub on 98 (measured, probe t41,
+ * rules.md), and the child really does run under the A form.
+ *
+ * We do not wait for the child. The point is to make the guest send something
+ * while we are pulling; waiting would stop the pull. Returning 0 means the
+ * spawn failed and the caller should say so in the log rather than report a
+ * quiet window as "the stack sent nothing".
+ */
+static int Ts98Spawn(const char *cmdline)
+{
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    char buf[160];
+
+    if (strlen(cmdline) >= sizeof(buf)) {
+        return 0;
+    }
+    strcpy(buf, cmdline);        /* CreateProcessA may write to the buffer */
+
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+
+    if (!CreateProcessA(NULL, buf, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        return 0;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+
+int main(int argc, char **argv)
+{
+    HANDLE      h;
+    DWORD       bytes = 0;
+    TS98_STATS2 before, after, start;
+    TS98_OID_DUMP oids;
+    unsigned char ourIp[4], peer[4], foreign[4];
+    int   v, i, nInject = 3, useCapture = 1;
+    int   controlDelta = -1, badNegatives = 0, ipAnswered = 0, ipTested = 0;
+    int   controlArpReplies = 0, controlIpFrames = 0;
+    int   echoTotal = 0, rtEcho = 0, rtArpReq = 0, rtIp = 0, rtArpRep = 0;
+    int   discardArpRep = 0;
+    int   peekMode = 0;
+    int   pullMode = 0;      /* TSH4 phase 2: read frames OUT via READ_FRAME */
+    int   haveCount = 0;     /* a bare number was given on the command line */
+    char  peekTag[4] = "1";
+    long  idleSent, baseSent;
+    ULONG lastSeq = 0, queued, failCount = 0, queuedCount = 0;
+    ULONG idSeq = 1000;
+    int   longIdle = 5;
+
+    if (argc >= 2 && ParseAddr(argv[1], ourIp)) {
+        /* ok */
+    } else {
+        ourIp[0] = 10; ourIp[1] = 99; ourIp[2] = 0; ourIp[3] = 1;
+        Emit("!! our-ip NOT SUPPLIED - assuming %u.%u.%u.%u.\n",
+             ourIp[0], ourIp[1], ourIp[2], ourIp[3]);
+        Emit("!! Verify with ipconfig. If the adapter does not hold this\n");
+        Emit("!! address, every negative result below is meaningless.\n");
+    }
+    for (i = 2; i < argc; i++) {
+        if (_stricmp(argv[i], "nocap") == 0) {
+            useCapture = 0;
+        } else if (_stricmp(argv[i], "pull") == 0) {
+            /*
+             * PULL MODE -- the phase-2 instrument (docs/20 10.15 "what is
+             * left", item 1).
+             *
+             * Everything measured so far read frames out of the DIAGNOSTIC
+             * ring: whole-ring dumps, 64-byte snapshots, no cursor. That is
+             * enough to identify a frame and not enough to carry traffic. Pull
+             * mode uses the new TS98_IOC_READ_FRAME: one complete frame per
+             * call, oldest first, through a cursor the driver owns, with the
+             * loss counters reported on every call.
+             *
+             * It injects nothing. It spawns its own traffic (ping, and the
+             * static ARP entry between the two pings) so that ONE run in ONE
+             * window reproduces the whole Test K matrix through the new read
+             * path -- no second DOS box, no typing race against a 20-second
+             * window.
+             *
+             * A bare number sets the window in seconds; default 20.
+             */
+            pullMode = 1;
+        } else if (_stricmp(argv[i], "peek") == 0) {
+            /*
+             * PEEK MODE -- the rung 8 instrument (docs/20 10.14 "next").
+             *
+             * Everything proven so far is the stack answering a datagram that
+             * ARRIVED from outside. A game sends from a LOCAL socket, which
+             * enters the same send path by a different door, and nobody has yet
+             * measured whether 98's stack will route local traffic to this
+             * adapter at all. Peek is what makes that measurable:
+             *
+             *   t98sweep 10.99.0.1 peek p1     <- baseline: stats + ring
+             *   ping 10.99.0.2                 <- locally originated traffic
+             *   t98sweep 10.99.0.1 peek p2     <- same, and any NEW Seq in the
+             *                                     ring is a frame the stack
+             *                                     sent because we typed a
+             *                                     command
+             *
+             * It sends nothing, waits nothing and judges nothing -- it only
+             * turns capture on and reads. An outbound ARP REQUEST for the ping
+             * target is a PASS: it means the stack chose this adapter as the
+             * egress interface, which is the whole question.
+             */
+            peekMode = 1;
+        } else if (argv[i][0] == 'p' || argv[i][0] == 'P') {
+            /* p1 / p2 / p3 -- which PEEKn.LOG to write. 8.3-safe by
+             * construction: at most 3 digits, and the name stays PEEKn.LOG. */
+            int j;
+            for (j = 0; j < 3 && argv[i][j + 1] >= '0' && argv[i][j + 1] <= '9';
+                 j++) {
+                peekTag[j] = argv[i][j + 1];
+                peekTag[j + 1] = 0;
+            }
+            if (peekTag[0] == 0) peekTag[0] = '1';
+        } else {
+            long n = strtol(argv[i], NULL, 10);
+            if (n >= 1 && n <= 20) { nInject = (int)n; haveCount = 1; }
+        }
+    }
+    if (peekMode) {
+        strcpy(TS98_LOG_BUF, "C:\\TS98\\PEEK");
+        strncat(TS98_LOG_BUF, peekTag, 3);
+        strncat(TS98_LOG_BUF, ".LOG", 4);
+    }
+    if (pullMode) {
+        strcpy(TS98_LOG_BUF, "C:\\TS98\\PULL");
+        strncat(TS98_LOG_BUF, peekTag, 3);
+        strncat(TS98_LOG_BUF, ".LOG", 4);
+    }
+    foreign[0] = 10; foreign[1] = 99; foreign[2] = 0; foreign[3] = 99;
+
+    Emit("=== ts98 frame sweep (Test H) ===\n");
+    Emit("device    %s\n", TS98_DEV);
+    Emit("our-ip    %u.%u.%u.%u\n", ourIp[0], ourIp[1], ourIp[2], ourIp[3]);
+    Emit("foreign   %u.%u.%u.%u  (nobody answers this one)\n",
+         foreign[0], foreign[1], foreign[2], foreign[3]);
+    Emit("injects   %d per variant, %d variants\n", nInject, NVARIANTS);
+    Emit("capture   %s\n", useCapture ? "ON" : "OFF");
+    Emit("\n");
+
+    h = CreateFileA(TS98_DEV, GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        Emit("CreateFile FAILED GetLastError=%lu\n", GetLastError());
+        Emit("\nVERDICT: control device unreachable. Driver-side.\n");
+        return 1;
+    }
+    Emit("CreateFile                OK\n");
+
+    if (DeviceIoControl(h, TS98_IOC_CONTROL, NULL, 0, NULL, 0, &bytes, NULL)) {
+        Emit("control                 ACCEPTED  <-- UNEXPECTED\n");
+        Emit("\nVERDICT: INVALID. An unknown IOCTL was accepted, so this is\n");
+        Emit("not our dispatch table answering on this name.\n");
+        CloseHandle(h);
+        return 3;
+    }
+    Emit("control (must fail)       refused, GetLastError=%lu\n",
+         GetLastError());
+
+    if (!GetStats2(h, &start)) {
+        Emit("\nVERDICT: INVALID. STATS2 refused, so this is not the Test H\n");
+        Emit("driver - an older .sys is loaded. Reinstall before reading\n");
+        Emit("anything else in this file.\n");
+        CloseHandle(h);
+        return 4;
+    }
+    if (start.BuildTag != TS98_BUILD_TAG) {
+        Emit("build tag               %08lX  EXPECTED %08lX\n",
+             start.BuildTag, TS98_BUILD_TAG);
+        Emit("\nVERDICT: INVALID. The loaded driver is not the build this\n");
+        Emit("probe was written against. The .sys in C:\\WINDOWS\\SYSTEM is\n");
+        Emit("not the one that was staged.\n");
+        CloseHandle(h);
+        return 5;
+    }
+    Emit("build tag               %08lX  OK\n", start.BuildTag);
+    Emit("\n");
+
+    /*
+     * Enable capture BEFORE the first stats read. Test I's run showed
+     * FramesSent +14 against TxTotal 11 with zero capture misses: the start
+     * STATS2 was taken while capture was still off, so sends in that window
+     * moved the counter but not the ring. Enabling first makes the two
+     * counters comparable from the first line of this log.
+     */
+    if (useCapture) {
+        ULONG onEarly = 1;
+        if (!DeviceIoControl(h, TS98_IOC_SET_CAPTURE, &onEarly, sizeof(onEarly),
+                             NULL, 0, &bytes, NULL)) {
+            Emit("SET_CAPTURE ON failed, GetLastError=%lu -- continuing\n",
+                 GetLastError());
+            Emit("without frame capture, so this run is counters only.\n");
+            useCapture = 0;
+        } else {
+            Emit("capture                 enabled (before the first stats read)\n\n");
+        }
+    }
+
+    /* ---------------- the driver's own state, before we touch it -------- */
+    Emit("--- driver state at start ---\n");
+    Emit("  PacketFilter        %08lX\n", start.PacketFilter);
+    Emit("  FilterSetCount      %lu   (times a protocol SET the filter)\n",
+         start.FilterSetCount);
+    Emit("  MediaQueryCount     %lu   (times anything asked link state)\n",
+         start.MediaQueryCount);
+    Emit("  OidQueryCount       %lu\n", start.OidQueryCount);
+    Emit("  OidSetCount         %lu\n", start.OidSetCount);
+    Emit("  ReturnPacketCount   %lu   (packets protocols gave back)\n",
+         start.ReturnPacketCount);
+    Emit("  PacketPoolFails     %lu   (non-zero = pool draining)\n",
+         start.PacketPoolFails);
+    /*
+     * NdisMediaStateConnected is ZERO in this DDK -- ntddndis.h:1541 lists it
+     * FIRST in the enum, so Connected=0 and Disconnected=1. An earlier build
+     * printed "0 = disconnected" here and that legend was backwards; it nearly
+     * turned a correctly-connected adapter into a written-up "loose end".
+     * Print the NAME, not a bare number, so the legend cannot drift again.
+     */
+    Emit("  MediaState          %lu (%s)\n", start.MediaState,
+         start.MediaState == 0ul ? "CONNECTED -- NdisMediaStateConnected is 0"
+                                 : "disconnected");
+    Emit("  FramesSent          %lu   (since boot, before we did anything)\n",
+         start.FramesSent);
+    Emit("\n");
+    Emit("  Note: this driver never consults PacketFilter when indicating, so\n");
+    Emit("  no filter value can be what dropped our frames INSIDE the driver.\n");
+    Emit("  It is read here as evidence of BINDING state, not as a suspect.\n");
+    Emit("\n");
+
+    /* ---------------- PEEK MODE: read and leave --------------------- */
+    if (peekMode) {
+        TS98_RING_DUMP ring;
+        int   shown = 0;
+        int   aRep = 0, aReq = 0, ipF = 0, ecR = 0;
+        ULONG zero = 0;
+
+        Emit("\nmode                    PEEK (this program injects NOTHING)\n");
+        Emit("\n--- TX ring as it stands ---\n");
+        memset(&ring, 0, sizeof(ring));
+        if (!DeviceIoControl(h, TS98_IOC_READ_RING, NULL, 0, &ring,
+                             sizeof(ring), &bytes, NULL)) {
+            Emit("  READ_RING failed, GetLastError=%lu\n", GetLastError());
+        } else {
+            Emit("  ring entries returned: %lu   (TxTotal now %lu)\n",
+                 ring.Entries, ring.Total);
+            /* ShowNewFrames with lastSeq 0 prints every entry it holds, and
+             * each carries its own monotonic Seq -- so diffing two peeks is a
+             * matter of which Seq numbers are new, not of counting lines. */
+            ShowNewFrames(h, &zero, &aRep, &ipF, &ecR, &aReq);
+            shown = (int)ring.Entries;
+        }
+        Emit("\n--- what to look for ---\n");
+        Emit("  Any frame whose Seq is NEW since the previous peek was sent by\n");
+        Emit("  the stack on its own initiative. If it is an ARP REQUEST for\n");
+        Emit("  the address we pinged, that is a PASS: the stack picked this\n");
+        Emit("  adapter as the egress interface for locally originated traffic.\n");
+        Emit("  FramesSent going up between peeks without a new ring entry is\n");
+        Emit("  NOT a pass -- it would mean capture missed it, which is a\n");
+        Emit("  question about this instrument, not about the stack.\n");
+        Emit("\n  entries in ring        %d\n", shown);
+        Emit("  verdict                PEEK ONLY. Compare against the other peek.\n");
+        CloseHandle(h);
+        return 0;
+    }
+
+    /* ---------------- PULL MODE: the phase-2 verdict ------------------ */
+    if (pullMode) {
+        TS98_FRAME_OUT f;
+        TS98_TX_ENTRY  e;                 /* to reuse DecodeFrame unchanged */
+        TS98_STATS2    fin;
+        ULONG  bytes = 0;
+        ULONG  got = 0, empties = 0, trunc = 0, fails = 0;
+        ULONG  maxgap = 0, totgap = 0, seqprev = 0, outoforder = 0, dupseq = 0;
+        ULONG  firstArpSeq = 0, firstIpSeq = 0;
+        int    nArp = 0, nIp = 0;
+        int    spawn1 = 0, spawn2 = 0, spawn3 = 0;
+        DWORD  t0, now;
+        DWORD  deadline = (DWORD)(haveCount ? nInject : 20) * 1000ul;
+
+        Emit("\nmode                    PULL (phase 2: frames OUT of the driver)\n");
+        Emit("  window                 %lu ms\n", (unsigned long)deadline);
+        Emit("  this program injects NOTHING. It spawns its own traffic:\n");
+        Emit("    t= 2s  ping 10.99.0.2                 no ARP entry yet, so\n");
+        Emit("                                        the stack must ARP, so\n");
+        Emit("                                        expect ARP REQUEST frames\n");
+        Emit("    t=10s  arp -s 10.99.0.2 02-aa-bb-cc-dd-ee\n");
+        Emit("    t=12s  ping 10.99.0.2                 resolved now -> expect\n");
+        Emit("                                        one IPv4 echo REQUEST per\n");
+        Emit("                                        echo, dst 02-AA-BB-CC-DD-EE\n");
+        Emit("\n--- frames read out of the delivery ring, in delivery order ---\n");
+
+        t0 = GetTickCount();
+        for (;;) {
+            now = GetTickCount();
+            if ((now - t0) >= deadline) {
+                break;
+            }
+
+            if (!spawn1 && (now - t0) >= 2000ul) {
+                spawn1 = 1;
+                Emit("  [%5lu ms] spawn ping (unresolved next hop): %d\n",
+                     (unsigned long)(now - t0),
+                     (int)Ts98Spawn("ping 10.99.0.2"));
+            }
+            if (!spawn2 && (now - t0) >= 10000ul) {
+                spawn2 = 1;
+                Emit("  [%5lu ms] spawn arp -s (static entry): %d\n",
+                     (unsigned long)(now - t0),
+                     (int)Ts98Spawn("arp -s 10.99.0.2 02-aa-bb-cc-dd-ee"));
+            }
+            if (!spawn3 && (now - t0) >= 12000ul) {
+                spawn3 = 1;
+                Emit("  [%5lu ms] spawn ping (resolved next hop): %d\n",
+                     (unsigned long)(now - t0),
+                     (int)Ts98Spawn("ping 10.99.0.2"));
+            }
+
+            memset(&f, 0, sizeof(f));
+            if (!DeviceIoControl(h, TS98_IOC_READ_FRAME, NULL, 0, &f,
+                                 sizeof(f), &bytes, NULL)) {
+                Emit("  READ_FRAME FAILED GetLastError=%lu -- the read path is\n",
+                     GetLastError());
+                Emit("  not usable; nothing below this line is evidence.\n");
+                fails++;
+                break;
+            }
+            if (f.Gap > maxgap) maxgap = f.Gap;
+            totgap += f.Gap;
+
+            if (f.Seq == 0) {
+                empties++;
+                Sleep(10);
+                continue;
+            }
+
+            got++;
+            if (f.Truncated) trunc++;
+            if (seqprev) {
+                if (f.Seq == seqprev) dupseq++;
+                else if (f.Seq < seqprev) outoforder++;
+            }
+            seqprev = f.Seq;
+
+            Emit("  [%5lu ms] seq %lu len %lu gap %lu drop %lu%s\n",
+                 (unsigned long)(now - t0),
+                 (unsigned long)f.Seq, (unsigned long)f.Len,
+                 (unsigned long)f.Gap, (unsigned long)f.Drops,
+                 f.Truncated ? " TRUNCATED" : "");
+
+            /* DecodeFrame takes the diagnostic entry shape; feed it the head
+             * of the full frame so the same decoder that produced Tests H/J/K
+             * is the one reading this run. */
+            memset(&e, 0, sizeof(e));
+            e.Seq = f.Seq;
+            e.Len = (f.Len > (ULONG)TS98_TX_SNAP)
+                        ? (ULONG)TS98_TX_SNAP : f.Len;
+            memcpy(e.Bytes, f.Data, e.Len);
+            DecodeFrame(&e);
+
+            if (e.Len >= 35) {
+                /* 14 eth + 20 ip -> IPv4; the decoder already printed what it
+                 * is. Count the two shapes we expect to see. */
+                if (f.Data[12] == 0x08 && f.Data[13] == 0x00) {
+                    nIp++;
+                    if (!firstIpSeq) firstIpSeq = f.Seq;
+                }
+            } else if (e.Len >= 42 && f.Data[12] == 0x08 && f.Data[13] == 0x06) {
+                nArp++;
+                if (!firstArpSeq) firstArpSeq = f.Seq;
+            }
+            Sleep(1);
+        }
+
+        Emit("\n--- the delivery ring's own numbers, straight from the driver ---\n");
+        memset(&fin, 0, sizeof(fin));
+        if (GetStats2(h, &fin)) {
+            Emit("  TxTotal (stack sent)  %lu\n", (unsigned long)fin.TxTotal);
+            Emit("  TxqDelivered          %lu\n", (unsigned long)fin.TxqDelivered);
+            Emit("  TxqDrops              %lu   (overwritten before delivery)\n",
+                 (unsigned long)fin.TxqDrops);
+            Emit("  TxqFails              %lu\n", (unsigned long)fin.TxqFails);
+            Emit("  TxqDepth              %lu\n", (unsigned long)fin.TxqDepth);
+            Emit("  SendCaptureCount      %lu\n", (unsigned long)fin.SendCaptureCount);
+            Emit("  SendCaptureMisses     %lu\n", (unsigned long)fin.SendCaptureMisses);
+            if (fin.TxqDrops != 0 || totgap != 0) {
+                Emit("\n  SOMETHING WAS LOST. Drops=%lu, Gap reported=%lu (max %lu).\n",
+                     (unsigned long)fin.TxqDrops, (unsigned long)totgap,
+                     (unsigned long)maxgap);
+                Emit("  A frame that never arrived is NOT evidence about the peer.\n");
+            }
+        } else {
+            Emit("  STATS2 refused -- no driver-side numbers for this run.\n");
+        }
+
+        Emit("\n--- verdict ---\n");
+        Emit("  frames delivered        %lu\n", (unsigned long)got);
+        Emit("  empty polls             %lu   (normal: the ring is polled)\n",
+             (unsigned long)empties);
+        Emit("  ARP frames              %lu   (first seq %lu)\n",
+             (unsigned long)nArp, (unsigned long)firstArpSeq);
+        Emit("  IPv4 frames             %lu   (first seq %lu)\n",
+             (unsigned long)nIp, (unsigned long)firstIpSeq);
+        Emit("  out of order            %lu   (must be 0)\n",
+             (unsigned long)outoforder);
+        Emit("  duplicate Seq           %lu   (must be 0)\n",
+             (unsigned long)dupseq);
+        Emit("  truncated               %lu\n", (unsigned long)trunc);
+
+        if (fails) {
+            Emit("\n  VERDICT: INVALID -- READ_FRAME itself failed.\n");
+        } else if (got == 0) {
+            Emit("\n  VERDICT: NO FRAMES DELIVERED. Before blaming the stack, read\n");
+            Emit("  the spawns above: if they returned 0 the traffic never ran and\n");
+            Emit("  this window proves nothing about the read path.\n");
+        } else if (outoforder || dupseq) {
+            Emit("\n  VERDICT: FAIL -- the ring delivered frames out of order or\n");
+            Emit("  twice. That is the cursor, not the stack.\n");
+        } else if (totgap || fin.TxqDrops) {
+            Emit("\n  VERDICT: DELIVERED WITH LOSSES. The read path works; the ring\n");
+            Emit("  or the poll rate is too small for this load. Both are known\n");
+            Emit("  and counted, which is what they are for.\n");
+        } else {
+            Emit("\n  VERDICT: PASS. A user process pulled every frame the stack\n");
+            Emit("  sent, complete and in order, with nothing lost. That is the\n");
+            Emit("  read side of a tun.Device.\n");
+        }
+        CloseHandle(h);
+        return 0;
+    }
+
+    /* ---------------- the OID trace -------------------------------- */
+    memset(&oids, 0, sizeof(oids));
+    if (DeviceIoControl(h, TS98_IOC_READ_OIDLOG, NULL, 0, &oids, sizeof(oids),
+                        &bytes, NULL)) {
+        Emit("--- OID trace: %lu operations, last %lu shown ---\n",
+             oids.Total, oids.Entries);
+        for (i = 0; i < (int)oids.Entries; i++) {
+            const char *nm = OidName(oids.E[i].Oid);
+            Emit("  %s %-26s oid=%08lX len=%lu\n",
+                 oids.E[i].Dir ? "SET  " : "QUERY",
+                 (nm != NULL) ? nm : "(other)",
+                 oids.E[i].Oid, oids.E[i].Len);
+        }
+        Emit("\n");
+        Emit("  Read it for presence, not order: does TCP/IP's set of queries\n");
+        Emit("  look like a bound protocol polling this adapter, or is the\n");
+        Emit("  whole trace ARP and NDIS setup?\n");
+    } else {
+        Emit("READ_OIDLOG failed, GetLastError=%lu\n", GetLastError());
+    }
+    Emit("\n");
+
+    /* capture was already enabled above, before the first stats read. */
+
+    /* ---------------- idle baseline -------------------------------- */
+    Emit("--- idle baseline: %d s, no injects ---\n", longIdle);
+    if (!GetStats2(h, &before)) { CloseHandle(h); return 6; }
+    baseSent = (long)before.FramesSent;
+    Emit("  T0  sent=%ld  indicated=%lu\n", baseSent, before.FramesIndicated);
+    Sleep((DWORD)longIdle * 1000ul);
+    if (!GetStats2(h, &after)) { CloseHandle(h); return 6; }
+    idleSent = (long)after.FramesSent - baseSent;
+    Emit("  T1  sent=%ld  idle drift = %+ld   <-- every delta is judged\n",
+         (long)after.FramesSent, idleSent);
+    Emit("      against this\n\n");
+    lastSeq = after.TxTotal;
+
+    /* ---------------- the sweep ------------------------------------ */
+    Emit("--- sweep ---\n");
+    for (v = 0; v < NVARIANTS; v++) {
+        long preSent, postSent, delta;
+
+        PeerFor(v, peer);
+        Emit("\n[%02d] %s\n", v, Variants[v].name);
+        Emit("     hypothesis: %s\n", Variants[v].hypothesis);
+        Emit("     mode=%lu peer=%u.%u.%u.%u expect=%s\n",
+             Variants[v].mode, peer[0], peer[1], peer[2], peer[3],
+             Variants[v].expect == EXPECT_YES ? "REPLY" :
+             Variants[v].expect == EXPECT_NO  ? "SILENCE" :
+             Variants[v].expect == EXPECT_INFO ? "informational" : "?");
+
+        if (!GetStats2(h, &before)) break;
+        preSent = (long)before.FramesSent;
+
+        {   /* per-variant: inject, settle, read back */
+            int   vQueued = 0, vRefused = 0, vArpReplies = 0, vIpFrames = 0;
+            int   vEchoReplies = 0;
+
+            for (i = 0; i < nInject; i++) {
+                int ok;
+                if (Variants[v].foreignDst) {
+                    ok = Inject(h, Variants[v].mode, foreign, peer,
+                                idSeq++, &queued);
+                } else {
+                    ok = Inject(h, Variants[v].mode, ourIp, peer,
+                                idSeq++, &queued);
+                }
+                if (ok && queued == 1) {
+                    vQueued++;
+                } else if (ok) {
+                    /* accepted by the IOCTL but NOT enqueued: no free slot or
+                     * no adapter. Counting it separately is the difference
+                     * between "the stack ignored us" and "we never sent it". */
+                    vRefused++;
+                } else {
+                    vRefused++;
+                }
+                Sleep(120);
+            }
+            queuedCount += (ULONG)vQueued;
+            failCount   += (ULONG)vRefused;
+
+            Sleep(1500);
+            if (!GetStats2(h, &after)) break;
+            postSent = (long)after.FramesSent;
+            delta    = postSent - preSent;
+
+            Emit("     RESULT sent %+ld over %d injects (indicated %lu -> %lu)\n",
+                 delta, nInject, before.FramesIndicated, after.FramesIndicated);
+            Emit("     enqueued %d, not-enqueued/refused %d  "
+                 "capture %lu->%lu (misses %lu)\n",
+                 vQueued, vRefused,
+                 before.SendCaptureCount, after.SendCaptureCount,
+                 after.SendCaptureMisses);
+            if (vRefused > 0) {
+                Emit("     !! %d inject(s) never reached the queue. Anything "
+                     "silent here is\n     !! our queue/pool, not the stack. "
+                     "PacketPoolFails=%lu\n",
+                     vRefused, after.PacketPoolFails);
+            }
+            if (useCapture) {
+                ShowNewFrames(h, &lastSeq, &vArpReplies, &vIpFrames,
+                              &vEchoReplies, &discardArpRep);
+            }
+            if (vEchoReplies > 0) {
+                Emit("     >>> %d ICMP ECHO REPLY frame(s) out of the stack "
+                     "-- full RX/IP/TX path\n", vEchoReplies);
+                echoTotal += vEchoReplies;
+            }
+
+            if (v == 0) {
+                controlDelta      = (delta > idleSent) ? 1 : 0;
+                controlArpReplies = vArpReplies;
+                controlIpFrames   = vIpFrames;
+            }
+        }
+        if (Variants[v].expect == EXPECT_NO && delta > idleSent) {
+            Emit("     *** NEGATIVE CONTROL ANSWERED ***\n");
+            badNegatives++;
+        }
+        if (Variants[v].expect == EXPECT_UNKNOWN) {
+            ipTested++;
+            if (delta > idleSent) ipAnswered++;
+        }
+    }
+
+    /* ---------------- verdict -------------------------------------- */
+    Emit("\n--- gates ---\n");
+    if (controlDelta != 1) {
+        Emit("GATE 1 FAILED: the ARP control got no reply. The adapter is not\n");
+        Emit("answering ARP any more, so this run measured nothing. Check\n");
+        Emit("ipconfig for %u.%u.%u.%u and re-check the install before\n",
+             ourIp[0], ourIp[1], ourIp[2], ourIp[3]);
+        Emit("believing a single number above.\n");
+        Emit("\nVERDICT: INVALID RUN.\n");
+        CloseHandle(h);
+        return 7;
+    }
+    Emit("GATE 1 OK: ARP control answered. The path is live and the\n");
+    Emit("         instruments work.\n");
+    if (useCapture) {
+        Emit("         frame-level evidence for the control: %d ARP reply, "
+             "%d IPv4 frame(s).\n", controlArpReplies, controlIpFrames);
+        if (controlArpReplies == 0) {
+            Emit("         NOTE: the counter moved but no ARP REPLY was in the "
+                 "ring. Either\n         the reply went out before capture was "
+                 "armed or the ring rolled\n         (24 entries). Read the "
+                 "counter, not this note, as the gate.\n");
+        }
+    } else {
+        Emit("         capture was OFF, so every gate here rests on the "
+             "FramesSent counter\n         alone; no frame bytes were read "
+             "back this run.\n");
+    }
+
+    if (badNegatives > 0) {
+        /*
+         * GATE 2 IS A WARNING NOW, NOT AN ABORT. Measured 2026-12-10: this gate
+         * aborted a run over one control (TTL 0) whose PREMISE was wrong, and it
+         * aborted it BEFORE the resolved-ARP round trip -- the only test in that
+         * build asking a new question. A validity check that can cancel the
+         * experiment it is guarding is the wrong shape, and the cost is a whole
+         * guest cycle. So: shout, name which control tripped, and keep going.
+         * The frame-level decode is what actually decides whether the counter is
+         * lying, and it tells an ARP request apart from an IPv4 reply instead of
+         * counting any transmitted frame.
+         *
+         * The two genuinely hard controls -- corrupt IP checksum, corrupt ICMP
+         * checksum -- both held in that run.
+         */
+        Emit("GATE 2 WARNING: %d control(s) marked SILENCE got a reply.\n",
+             badNegatives);
+        Emit("Read WHICH one above before trusting or distrusting this run. A\n");
+        Emit("checksum control that answers really does void every positive\n");
+        Emit("number here; a control whose premise was wrong does not. The run\n");
+        Emit("CONTINUES either way -- see the comment at this gate.\n");
+    }
+    if (badNegatives == 0) {
+        Emit("GATE 2 OK: every control marked SILENCE stayed silent. The\n");
+        Emit("         counter is counting replies and nothing else.\n");
+    }
+
+    /* ---------------- the round trip, with ARP resolved --------------- */
+    /*
+     * Test H's one positive (mode 2) produced an ARP REQUEST, not an echo
+     * reply: the stack accepted the echo, decided to answer it, and then had
+     * no MAC for the peer, so what came out was address resolution. Nothing
+     * can ever put an IPv4 frame on the wire until that ARP entry exists --
+     * and creating it is exactly what a tunnel client has to do in production
+     * anyway, by answering ARP for the peer addresses it represents.
+     *
+     * So: inject the ARP REPLY that resolves the peer to the peer MAC, then
+     * inject the echo, then look for an ICMP type 0 ECHO REPLY in the ring.
+     * This is the first test in the project that asks the stack to BUILD a
+     * complete IPv4 frame rather than to move a counter.
+     */
+    {
+        unsigned char rtPeer[4];
+        int  rtQueued = 0, rtRefused = 0;
+        long rtPre, rtPost;
+
+        rtPeer[0] = ourIp[0]; rtPeer[1] = ourIp[1];
+        rtPeer[2] = ourIp[2]; rtPeer[3] = 60;
+
+        Emit("\n--- resolved-ARP round trip (peer %u.%u.%u.%u) ---\n",
+             rtPeer[0], rtPeer[1], rtPeer[2], rtPeer[3]);
+        Emit("  step 1: inject an ARP REPLY saying the peer is at the peer MAC\n");
+        Emit("          so the stack has somewhere to send the echo reply\n");
+
+        if (!GetStats2(h, &before)) {
+            Emit("  STATS2 failed; skipping the round trip.\n");
+        } else {
+            rtPre = (long)before.FramesSent;
+            lastSeq = before.TxTotal;
+
+            for (i = 0; i < 2; i++) {
+                if (Inject(h, TS98_MODE_ARP_REPLY, ourIp, rtPeer, idSeq++,
+                           &queued) && queued == 1) {
+                    rtQueued++;
+                } else {
+                    rtRefused++;
+                }
+                Sleep(150);
+            }
+            Sleep(1500);
+            if (useCapture) {
+                ShowNewFrames(h, &lastSeq, &rtArpRep, &rtIp, &rtEcho,
+                              &rtArpReq);
+            }
+
+            Emit("  step 2: inject ICMP echo from the peer, unicast to us\n");
+            if (GetStats2(h, &before)) {
+                rtPre = (long)before.FramesSent;
+                for (i = 0; i < 3; i++) {
+                    if (Inject(h, TS98_MODE_ICMP_UNI_OURMAC, ourIp, rtPeer,
+                               idSeq++, &queued) && queued == 1) {
+                        rtQueued++;
+                    } else {
+                        rtRefused++;
+                    }
+                    Sleep(150);
+                }
+                Sleep(2000);
+                if (GetStats2(h, &after)) {
+                    rtPost = (long)after.FramesSent;
+                    Emit("  RESULT sent %+ld, enqueued %d, refused %d\n",
+                         rtPost - rtPre, rtQueued, rtRefused);
+                    if (useCapture) {
+                        ShowNewFrames(h, &lastSeq, &rtArpRep, &rtIp, &rtEcho,
+                                      &rtArpReq);
+                    }
+                    echoTotal += rtEcho;
+                }
+            }
+        }
+        Emit("\n  ARP replies seen: %d   ARP requests seen: %d   "
+             "IPv4 frames seen: %d   ICMP ECHO REPLY: %d\n",
+             rtArpRep, rtArpReq, rtIp, rtEcho);
+        if (rtEcho > 0) {
+            Emit("  ROUND TRIP CLOSED WITH A REAL IPv4 REPLY. The stack took an\n");
+            Emit("  injected echo, resolved the peer from an ARP entry we fed\n");
+            Emit("  it, and built an echo reply we captured on the way out.\n");
+        } else if (rtArpReq > 0) {
+            Emit("  The stack still wants to ARP for the peer even after the\n");
+            Emit("  injected reply: the ARP REPLY injection is not populating\n");
+            Emit("  the cache. That is the next thing to fix, and it is ours.\n");
+        } else if (rtIp > 0) {
+            /*
+             * DEFECT 6, fixed. Test I's log printed "No outbound frame at all
+             * from the resolved sequence" directly under three captured outbound
+             * IPv4 frames, because this branch tested only rtEcho and rtArpReq -
+             * and rtEcho was pinned at 0 by defect 5. IPv4 frames out with no
+             * ARP request is the SUCCESS shape for the ARP question: the stack
+             * had a next-hop MAC and used it. Say that, and say plainly that
+             * the frame TYPE is still unread if the capture could not classify.
+             */
+            Emit("  IPv4 frames went out to the peer MAC with NO ARP request:\n");
+            Emit("  the injected ARP REPLY DID populate the cache, and the\n");
+            Emit("  stack routed to the MAC we fed it.\n");
+            if (rtArpRep == 0) {
+                Emit("  Frame TYPE still unread (capture could not classify).\n");
+            }
+        } else {
+            Emit("  No outbound frame at all from the resolved sequence.\n");
+        }
+    }
+
+    /* ---------------- the instruments again, after the sweep ---------- */
+    Emit("\n--- final instruments ---\n");
+    if (GetStats2(h, &after)) {
+        Emit("  FramesSent          %lu\n", after.FramesSent);
+        Emit("  FramesIndicated     %lu\n", after.FramesIndicated);
+        Emit("  PacketFilter        %08lX  (filter bits a protocol asked for)\n",
+             after.PacketFilter);
+        Emit("  FilterSetCount      %lu\n", after.FilterSetCount);
+        Emit("  MediaQueryCount     %lu\n", after.MediaQueryCount);
+        Emit("  OidQueryCount       %lu   OidSetCount %lu\n",
+             after.OidQueryCount, after.OidSetCount);
+        Emit("  ReturnPacketCount   %lu   PacketPoolFails %lu\n",
+             after.ReturnPacketCount, after.PacketPoolFails);
+        Emit("  TxTotal             %lu   captured %lu, misses %lu\n",
+             after.TxTotal, after.SendCaptureCount, after.SendCaptureMisses);
+        Emit("  PacketFilter bits: 1=DIRECTED 2=BROADCAST 4=MULTICAST "
+             "8=ALL_MULT 0x10=PROMISC\n");
+    }
+    memset(&oids, 0, sizeof(oids));
+    if (DeviceIoControl(h, TS98_IOC_READ_OIDLOG, NULL, 0, &oids, sizeof(oids),
+                        &bytes, NULL)) {
+        Emit("  OID trace now %lu operations, last %lu shown:\n",
+             oids.Total, oids.Entries);
+        for (i = 0; i < (int)oids.Entries; i++) {
+            const char *nm = OidName(oids.E[i].Oid);
+            Emit("    %s %-26s oid=%08lX len=%lu\n",
+                 oids.E[i].Dir ? "SET  " : "QUERY",
+                 (nm != NULL) ? nm : "(other)",
+                 oids.E[i].Oid, oids.E[i].Len);
+        }
+    }
+
+    Emit("\n--- verdict ---\n");
+    Emit("injects that never reached the queue: %lu   (enqueued: %lu)\n",
+         failCount, queuedCount);
+    Emit("frame-shape variants that got a reply: %d of %d\n",
+         ipAnswered, ipTested);
+    Emit("ICMP ECHO REPLY frames captured this run: %d\n", echoTotal);
+
+    if (ipAnswered > 0) {
+        Emit("\nIP INPUT IS REACHABLE. At least one IP-framed variant got a\n");
+        Emit("reply where Test F's frame got none, so the bug is a specific\n");
+        Emit("field, and the variant that answered names it. Diff that frame\n");
+        Emit("against mode 1 byte for byte.\n");
+    } else {
+        Emit("\nNO IP-FRAMED VARIANT GOT A REPLY, while ARP did, on the same\n");
+        Emit("code path, in the same run. That is the stronger result: it is\n");
+        Emit("not one header field, because every field that could matter was\n");
+        Emit("varied. It means frames of EtherType 0x0800 are not reaching\n");
+        Emit("TCP/IP from our indication at all.\n");
+        Emit("\nThat moves the question off our frame bytes and onto the\n");
+        Emit("binding. Read the OID trace above and the FilterSetCount /\n");
+        Emit("MediaQueryCount in the start block: if TCP/IP never polled this\n");
+        Emit("adapter, it was never really bound at NDIS level whatever the\n");
+        Emit("Network applet's component list says, and the next thing to\n");
+        Emit("change is OID_GEN_MAC_OPTIONS (this build answers 0, which is\n");
+        Emit("not what a reference virtual miniport returns).\n");
+    }
+
+    CloseHandle(h);
+    return 0;
+}

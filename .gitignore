@@ -1,0 +1,8 @@
+# build outputs — never commit binaries from this tree
+*.obj
+*.lib
+*.pdb
+*.map
+*.exe
+*.sys
+*.log

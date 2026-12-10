@@ -1,0 +1,116 @@
+; ts98 Virtual Network Adapter for Windows 98 Second Edition / Windows Millennium Edition
+; 
+; Copyright (c) ts98. All Rights Reserved.
+; http://www.softether.co.jp/
+; 
+; BUILD 9658
+
+[Version]
+Signature					= "$Windows NT$"
+Class						= Net
+ClassGUID					= {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider					= %CompanyName%
+DriverVer					= 02/04/2018, 4.25.0.9658
+
+[Manufacturer]
+%CompanyName% 				= Ts98
+
+[SourceDisksNames]
+1=%DiskDescription%, "", , 
+
+[SourceDisksFiles]
+TS98MIN.SYS = 1
+
+[DestinationDirs]
+DefaultDestDir				= 11
+Ts98.CopyFiles			= 11
+
+[Ts98.CopyFiles]
+TS98MIN.SYS, , , 2
+
+[Ts98]
+%Ts98.DeviceDesc%	= Ts98.install, tsvirtualadadapter
+
+[Ts98.install]
+Characteristics				= 0x1
+AddReg						= Ts98.reg, Ts98.ndi
+CopyFiles					= Ts98.CopyFiles
+
+[Ts98.install.Services]
+AddService					= %Ts98.service.Name%, 2, Ts98.service, Ts98.eventlog, , %Ts98.EventLog.Name%
+
+[Ts98.ndi]
+HKR, , MediaType, 0, 1
+HKR, , AdapterType, 0, 5
+HKR, , BusType, 0, 5
+HKR, , NetworkAddress, 0, %DefaultAddress%
+HKR, , DriverVersion, 0, "3.0.0.6631"
+HKR, , Ts98Version, 0, "3.0.0.6631"
+HKR, , DevLoader, , "*ndis"
+HKR, , DeviceVxDs, , "TS98MIN.SYS"
+HKR, , MatchingDeviceId, , "tsvirtualadadapter"
+HKR, , EnumPropPages, 0, "netdi.dll,EnumPropPages"
+HKR, NDIS, LogDriverName, , "Ts98Miniport"
+HKR, NDIS, MajorNdisVersion, 1, 03
+HKR, NDIS, MinorNdisVersion, 1, 0A
+HKR, Ndi, DeviceID, , "tsvirtualadadapter"
+HKR, Ndi\Interfaces, DefUpper, , "ndis3"
+HKR, Ndi\Interfaces, UpperRange, , "ndis3"
+HKR, Ndi\Interfaces, LowerRange, , "ethernet"
+HKR, Ndi\Interfaces, DefLower, , "ethernet"
+HKR, Ndi\Install, ndis5, , "Ts98.CopyFiles"
+HKR, Ndi\Params\NetworkAddress, ParamDesc, 0, %NetworkAddress%
+HKR, Ndi\Params\NetworkAddress, type, 0, "edit"
+HKR, Ndi\Params\NetworkAddress, LimitText, 0, "12"
+HKR, Ndi\Params\NetworkAddress, UpperCase, 0, "1"
+HKR, Ndi\Params\NetworkAddress, default, 0, %DefaultAddress%
+HKR, Ndi\Params\NetworkAddress, optional, 0, "0"
+HKR, Ndi\Params\MaxSpeed, ParamDesc, 0, %MaxSpeed%
+HKR, Ndi\Params\MaxSpeed, type, 0, "int"
+HKR, Ndi\Params\MaxSpeed, default, 0, "100"
+HKR, Ndi\Params\MaxSpeed, min, 0, "0"
+HKR, Ndi\Params\MaxSpeed, max, 0, "1000"
+HKR, Ndi\Params\MaxSpeed, step, 0, "1"
+HKR, Ndi\Params\MaxSpeed, Base, 0, "10"
+HKR, Ndi\Params\KeepLink, ParamDesc, 0, %KeepLink%
+HKR, Ndi\Params\KeepLink, type, 0, "enum"
+HKR, Ndi\Params\KeepLink\enum, "1", 0, %On%
+HKR, Ndi\Params\KeepLink\enum, "0", 0, %Off%
+HKR, Ndi\Params\KeepLink, default, 0, "0"
+
+
+[Ts98.service]
+DisplayName					= %Ts98.service.DispName%
+Description					= %Ts98.service.Desc%
+ServiceType					= 1
+StartType					= 3
+ErrorControl				= 1
+ServiceBinary				= %11%\TS98MIN.SYS
+LoadOrderGroup				= NDIS
+
+[Ts98.reg]
+HKR, Ndi, Service, 0, Ts98.service.Name
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis3"
+
+[Ts98.eventlog]
+HKR, , EventMessageFile, 0x00020000, "%11%\IoLogMsg.dll;%12%\TS98MIN.SYS"
+HKR, , TypesSupported, 0x00010001, 7
+
+[Strings]
+CompanyName					= "ts98"
+DiskDescription				= "ts98 virtual adapter install disk"
+Ts98.service.Name			= "Ts98Miniport"
+Ts98.service.DispName		= "ts98 Virtual Network Adapter"
+Ts98.service.Desc			= "ts98 Virtual Network Adapter"
+Ts98.DeviceDesc		= "ts98 Virtual Network Adapter"
+Ts98.EventLog.Name			= "Ts98"
+NetworkAddress				= "MAC Address"
+DefaultAddress				= "02-54-39-38-00-01"
+MaxSpeed					= "Indicate Speed (Mbps)"
+KeepLink					= "Keep Link"
+On							= "On"
+Off							= "Off"
+
+; Auto Generated 20180205_163608.732
+
