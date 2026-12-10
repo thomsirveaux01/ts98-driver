@@ -1016,7 +1016,7 @@ int main(int argc, char **argv)
      * checks: SWP5's rt mode died on a 42-byte ARP frame, and the driver tag
      * was identical in both builds, so the log alone could not say which
      * probe produced it. Say which probe ran, every time. */
-    Emit("probe     SWP7  2026-12-10  (+arp / +raw isolation modes)\n");
+    Emit("probe     SWP8  2026-12-10  (rt injects pass real output pointers)\n");
     Emit("device    %s\n", TS98_DEV);
     Emit("our-ip    %u.%u.%u.%u\n", ourIp[0], ourIp[1], ourIp[2], ourIp[3]);
     Emit("foreign   %u.%u.%u.%u  (nobody answers this one)\n",
@@ -1441,6 +1441,8 @@ int main(int argc, char **argv)
          * into a 4-byte slot and look fine while being wrong. */
         ULONG g1 = 0, e1 = 0, g2 = 0, e2 = 0;
         ULONG replyLen = 0, bytes = 0;
+        ULONG rtQueued = 0;
+        TS98_RAW_STATS rsMid;
 
         peer[0] = 10; peer[1] = 99; peer[2] = 0; peer[3] = 2;
         frameLen = 14 + 20 + 8 + rtPayload;
@@ -1468,18 +1470,39 @@ int main(int argc, char **argv)
         }
 
         /* ---- step 1: give the stack a MAC for the peer ---- */
+        /*
+         * THE OUTPUT ARGUMENTS ARE NOT OPTIONAL HERE. SWP6 passed
+         * (NULL, 0, NULL, NULL) -- no output buffer and no lpBytesReturned --
+         * and the guest answered "SWP6 caused an invalid page fault in module
+         * KERNEL32.DLL at 0167:bffa9332, EAX=00000000" with nothing after the
+         * call ever running. SWP7's `arp` mode makes the SAME call with real
+         * pointers and returns "queued=1, injected 1, indicated 1" cleanly.
+         * Same guest, same driver, same 60-byte frame, same input length: the
+         * only difference is these four arguments. On a SYNCHRONOUS handle
+         * kernel32's DeviceIoControl writes through lpBytesReturned, so NULL
+         * there is a null-pointer write inside kernel32 -- which is exactly
+         * what the fault reported (module KERNEL32.DLL, EAX=0).
+         *
+         * The proven Inject() helper in this same file has always passed real
+         * pointers, with a comment saying an earlier draft that passed
+         * NULL/0 "could never see it at all". The lesson was already written
+         * down here and the new rt code ignored it.
+         */
         memset(&rq, 0, sizeof(rq));
         rq.Len = (ULONG)BuildArpReply(rq.Data, peer, ourIp);
         rq.Id  = 0x52540001ul;
         bytes  = 0;
+        rtQueued = 0;
         if (!DeviceIoControl(h, TS98_IOC_INJECT_RAW, &rq,
                              (DWORD)(sizeof(ULONG) * 2 + rq.Len),
-                             NULL, 0, NULL, NULL)) {
+                             &rtQueued, sizeof(rtQueued), &bytes, NULL)) {
             Emit("\n  INJECT_RAW (ARP reply) FAILED GetLastError=%lu\n", GetLastError());
             Emit("  Nothing after this line is evidence.\n");
             CloseHandle(h);
             return 1;
         }
+        Emit("  queued flag              %lu (1 = the driver took it)\n",
+             (unsigned long)rtQueued);
         Emit("\n  injected ARP REPLY       %lu bytes, accepted\n", (unsigned long)rq.Len);
         Sleep(500);
         if (RtDrain(h, 800, peer, &arpSawReply, &replyLen, &arpSawArp,
@@ -1506,14 +1529,31 @@ int main(int argc, char **argv)
             CloseHandle(h);
             return 1;
         }
+        bytes = 0;
+        rtQueued = 0;
         if (!DeviceIoControl(h, TS98_IOC_INJECT_RAW, &rq,
                              (DWORD)(sizeof(ULONG) * 2 + rq.Len),
-                             NULL, 0, NULL, NULL)) {
+                             &rtQueued, sizeof(rtQueued), &bytes, NULL)) {
             Emit("\n  INJECT_RAW (echo request) FAILED GetLastError=%lu\n", GetLastError());
             CloseHandle(h);
             return 1;
         }
-        Emit("\n  injected ECHO REQUEST    %lu bytes, accepted\n", (unsigned long)rq.Len);
+        Emit("\n  injected ECHO REQUEST    %lu bytes, accepted, queued=%lu\n",
+             (unsigned long)rq.Len, (unsigned long)rtQueued);
+
+        /* Read the raw counters BEFORE waiting for the reply. If the echo
+         * frame itself is what kills us, this is the last thing in the log,
+         * and it says whether the frame was queued, indicated, or neither --
+         * which is the whole difference between "our DPC broke", "the stack
+         * broke on a 1042-byte frame" and "the ioctl never got there". */
+        memset(&rsMid, 0, sizeof(rsMid));
+        bytes = 0;
+        if (DeviceIoControl(h, TS98_IOC_RAWSTATS, NULL, 0, &rsMid, sizeof(rsMid),
+                            &bytes, NULL)) {
+            Emit("  raw stats right after  injected %lu indicated %lu busy %lu rejected %lu\n",
+                 (unsigned long)rsMid.RawInjected, (unsigned long)rsMid.RawIndicated,
+                 (unsigned long)rsMid.RawBusy, (unsigned long)rsMid.RawRejected);
+        }
         Emit("--- reading the reply, 8 s ---\n");
         if (RtDrain(h, 8000, peer, &sawReply, &replyLen, &sawArpReq,
                     &g2, &e2) < 0) {
