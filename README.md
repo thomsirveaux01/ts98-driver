@@ -124,10 +124,17 @@ Load-bearing, not stylistic:
 
 Checked before a build goes anywhere near a guest. Fail a gate, do not stage it.
 
-1. Import set **byte-identical to known-good: 24 names** — 23 from `ndis.sys`,
+1. Import set **byte-identical to known-good: 25 names** — 24 from `ndis.sys`,
    1 from `ntoskrnl.exe` (`IofCompleteRequest`). Any new import means the change
-   was not free; on 9x an import `ndis.sys` does not export is a boot failure,
-   not a runtime error.
+   was not free; on 9x an import `ndis.sys` does not export is a **load failure**
+   (`VxDLDR: can't find export in module`), not a runtime error.
+
+   The set was 24 through TSH4 and gained `ndis.sys!NdisAdjustBufferLength` at
+   TSH5. That addition is evidenced, not assumed: under `BINARY_COMPATIBLE` the
+   DDK declares it as a real function (the macro form exists only on the NT
+   branch), and SoftEther's shipping 9x miniport `Neo9x_x86.sys` imports it.
+   **Do not "restore" 24.** Resolve any import question by comparing against a
+   driver already known to load on 9x — never against documentation alone.
 2. Machine `i386`, subsystem 1 (native), `DllCharacteristics` 0x0.
 3. OS / image / subsystem version stamps **4.0 / 4.0 / 6.0**.
 4. `FileAlignment` / `SectionAlignment` 512.
