@@ -98,7 +98,44 @@
 /* MUST be bumped together with TS98_BUILD_TAG in ts98sweep.c -- the probe
  * aborts on a mismatch, and on 2026-12-10 a bump made only here caused the
  * first TSH4 pull run to be thrown away as "INVALID". */
-#define TS98_BUILD_TAG    0x54534836ul      /* 'T' 'S' 'H' '6' */
+#define TS98_BUILD_TAG    0x54534837ul      /* 'T' 'S' 'H' '7' */
+/*
+ * TSH7 = TSH6 minus ONE call, and that call was a double free.
+ *
+ * TSH6 read the per-adapter MAC and then did, in this order:
+ *
+ *      NdisFreeMemory(Addr, 0, 0);     <- ours: frees the MAC buffer
+ *      NdisCloseConfiguration(Cfg);    <- NDIS frees the SAME buffer
+ *
+ * That buffer was never ours to free. MS Learn, NdisReadNetworkAddress remarks:
+ * "The storage that NDIS allocates for such an address remains valid until the
+ * miniport driver calls the NdisCloseConfiguration function, which frees the
+ * memory."
+ * (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisreadnetworkaddress)
+ * and NdisCloseConfiguration: "This function frees any temporary storage
+ * allocated in calls to other Ndis_Xxx functions that required the returned
+ * ConfigurationHandle as a parameter."
+ * (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndiscloseconfiguration)
+ * So we freed an NDIS-owned pool block and then had NDIS free it again.
+ *
+ * This is the leading candidate for the Windows protection error at boot that
+ * TSH6 produced on `ts98-dev` on 2026-12-11: a corrupted pool free-list faults
+ * inside the allocator during init/bind, and a fault there on 9x is a WPE, not
+ * a stop screen. It fits the A/B too -- TSH5 has no configuration read, so it
+ * has nothing to double-free, and the same TSH5 .sys installed on the same
+ * guest without a WPE. The three imports it added are all on the Win98SE
+ * supported list (NdisOpenConfiguration, NdisReadNetworkAddress,
+ * NdisCloseConfiguration), so this was never an unresolved-import failure:
+ * https://community.osr.com/t/ndis-binary-compatibility-on-windows-98-and-windows-2000/9113
+ *
+ * Nothing else changed. The MAC feature is intact: the bytes we keep are
+ * COPIES taken into A->MacRaw / A->StationMac before the close, so dropping our
+ * free loses no data and leaks nothing -- NDIS was already going to free it.
+ * The import set is deliberately UNCHANGED (NdisFreeMemory is still imported,
+ * for the adapter block freed in the halt path), so the 28-name gate must pass
+ * with no delta against TSH6.
+ */
+
 /*
  * TSH4 = TSH3 + a full-frame DELIVERY ring and one IOCTL to read it
  * incrementally (TS98_IOC_READ_FRAME). That is the read side of a tunnel: a
@@ -837,10 +874,15 @@ static BOOLEAN Ts98ParseMac(IN PVOID Addr, IN UINT Len, OUT unsigned char Out[6]
  * Seed the adapter's station address from the INF's NetworkAddress parameter.
  *
  * NdisOpenConfiguration / NdisReadNetworkAddress / NdisCloseConfiguration are
- * the documented trio (ndis.h 5988/6040 in the DDK this builds with), and all
- * three appear in the import table of SoftEther's working 9x miniport, so
- * nothing here reaches for an unproven export. The buffer
- * NdisReadNetworkAddress allocates is ours to free, with NdisFreeMemory.
+ * the documented trio (ndis.h 5988/6040 in the DDK this builds with), all three
+ * are on the Win98SE supported list, and nothing here reaches for an unproven
+ * export.
+ *
+ * THE BUFFER IS NOT OURS. NdisReadNetworkAddress hands back storage NDIS
+ * allocated, and NdisCloseConfiguration frees it -- see the TSH7 note at
+ * TS98_BUILD_TAG. TSH6 called NdisFreeMemory on it before closing, which is a
+ * double free; TSH7 does not. Anything we want out of it has to be copied
+ * BEFORE the close, which is what this function does.
  *
  * Every failure path leaves the default in place and the reason recorded: a
  * machine with a malformed MAC should still come up and say so, which beats a
@@ -877,9 +919,15 @@ static VOID Ts98ReadStationMac(IN PTS98_ADAPTER A,
             A->MacFromConfig = 1;
         }
     }
-    if (Addr != NULL) {
-        NdisFreeMemory(Addr, 0, 0);
-    }
+    /*
+     * NO NdisFreeMemory(Addr) HERE -- deliberately, and it is the whole of
+     * TSH7. NDIS owns that buffer and releases it in the NdisCloseConfiguration
+     * below; freeing it first is the double free that is the leading candidate
+     * for TSH6's Windows protection error at boot (the two MS Learn pages that
+     * state the contract are cited at TS98_BUILD_TAG). Addr must not be touched
+     * after the close either -- it is invalid the moment NDIS frees it.
+     * Everything we keep was copied into A->MacRaw and A->StationMac above.
+     */
     NdisCloseConfiguration(Cfg);
 }
 

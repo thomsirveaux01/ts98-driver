@@ -153,7 +153,7 @@
  * Bump BOTH files, in the same edit, every time the driver's tag changes.
  * The check itself stays fatal: its whole job is to catch a stale .sys.
  */
-#define TS98_BUILD_TAG   0x54534836ul      /* 'T' 'S' 'H' '6' == ts98min.c */
+#define TS98_BUILD_TAG   0x54534837ul      /* 'T' 'S' 'H' '7' == ts98min.c */
 
 #define TS98_MODE_ARP_REQ          0
 #define TS98_MODE_ICMP_ECHO        1
