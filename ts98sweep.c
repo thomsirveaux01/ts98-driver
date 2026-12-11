@@ -97,6 +97,8 @@
                                       METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define TS98_IOC_RAWSTATS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x819, \
                                       METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_GET_MAC     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81B, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /*
  * Tripwires. Every one of these was derived from ts98min.c rather than
@@ -134,6 +136,9 @@
 #if TS98_IOC_RAWSTATS    != 0x00222064UL
 #error "TS98_IOC_RAWSTATS drifted from ts98min.c"
 #endif
+#if TS98_IOC_GET_MAC     != 0x0022206CUL
+#error "TS98_IOC_GET_MAC drifted from ts98min.c"
+#endif
 
 /*
  * BUILD TAG -- must equal TS98_BUILD_TAG in ts98min.c, VERBATIM.
@@ -148,7 +153,7 @@
  * Bump BOTH files, in the same edit, every time the driver's tag changes.
  * The check itself stays fatal: its whole job is to catch a stale .sys.
  */
-#define TS98_BUILD_TAG   0x54534835ul      /* 'T' 'S' 'H' '5' == ts98min.c */
+#define TS98_BUILD_TAG   0x54534836ul      /* 'T' 'S' 'H' '6' == ts98min.c */
 
 #define TS98_MODE_ARP_REQ          0
 #define TS98_MODE_ICMP_ECHO        1
@@ -484,8 +489,51 @@ static unsigned short Checksum16(const unsigned char *p, int len)
  * a unicast IP destination but broadcast at L2 is discarded before IP input
  * (docs/20 10.12). That single fact accounted for every Test A-G "sent +0".
  */
-static const unsigned char RtOurMac[6]  = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x01 };
+static unsigned char RtOurMac[6]  = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x01 };
 static const unsigned char RtPeerMac[6] = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x02 };
+
+/*
+ * TSH6: RtOurMac is the FALLBACK above until QueryOurMac() replaces it with
+ * what the driver actually has. A provisioned machine has a per-machine
+ * address, and a round-trip frame addressed to the built-in default would then
+ * be a frame to somebody who is not us -- a false negative with the driver's
+ * name on it. So the probe asks, prints the answer with its provenance, and
+ * builds its frames from that.
+ */
+typedef struct _TS98_MAC_INFO {
+    unsigned char Mac[6];
+    unsigned char Pad[2];
+    ULONG         Source;
+    ULONG         RawLen;
+    unsigned char Raw[16];
+    ULONG         MacStatus;
+} TS98_MAC_INFO, *PTS98_MAC_INFO;
+
+static void QueryOurMac(HANDLE h)
+{
+    TS98_MAC_INFO MI;
+    DWORD         Ret = 0;
+    int           i;
+    static const char *src[2] = { "BUILT-IN DEFAULT", "from configuration" };
+
+    for (i = 0; i < 6; i++) MI.Mac[i] = RtOurMac[i];
+    MI.Source = 0; MI.RawLen = 0; MI.MacStatus = 0;
+
+    if (!DeviceIoControl(h, TS98_IOC_GET_MAC, NULL, 0, &MI, sizeof(MI),
+                         &Ret, NULL) || Ret < sizeof(MI)) {
+        Emit("station MAC             QUERY FAILED GetLastError=%lu -- "
+             "assuming the built-in default\n", GetLastError());
+        return;
+    }
+    Emit("station MAC             %02X-%02X-%02X-%02X-%02X-%02X  (%s)\n",
+         MI.Mac[0], MI.Mac[1], MI.Mac[2], MI.Mac[3], MI.Mac[4], MI.Mac[5],
+         MI.Source ? src[1] : src[0]);
+    Emit("                        config read: status=%08lX len=%lu raw=",
+         MI.MacStatus, MI.RawLen);
+    for (i = 0; i < 16 && (ULONG)i < MI.RawLen; i++) Emit("%02X ", MI.Raw[i]);
+    Emit("\n");
+    for (i = 0; i < 6; i++) RtOurMac[i] = MI.Mac[i];
+}
 
 /* ARP REPLY from the peer to us: 42 bytes of header, padded to the 60-byte
  * Ethernet minimum, so 60 bytes on the wire.
@@ -1092,6 +1140,7 @@ int main(int argc, char **argv)
         return 5;
     }
     Emit("build tag               %08lX  OK\n", start.BuildTag);
+    QueryOurMac(h);
     Emit("\n");
 
     /*

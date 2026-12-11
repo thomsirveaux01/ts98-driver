@@ -98,7 +98,7 @@
 /* MUST be bumped together with TS98_BUILD_TAG in ts98sweep.c -- the probe
  * aborts on a mismatch, and on 2026-12-10 a bump made only here caused the
  * first TSH4 pull run to be thrown away as "INVALID". */
-#define TS98_BUILD_TAG    0x54534835ul      /* 'T' 'S' 'H' '5' */
+#define TS98_BUILD_TAG    0x54534836ul      /* 'T' 'S' 'H' '6' */
 /*
  * TSH4 = TSH3 + a full-frame DELIVERY ring and one IOCTL to read it
  * incrementally (TS98_IOC_READ_FRAME). That is the read side of a tunnel: a
@@ -161,6 +161,15 @@
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x817, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define TS98_IOC_RAWSTATS \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x819, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/*
+ * TSH6 -- "what address do you actually have, and where did it come from".
+ * Output only, TS98_MAC_INFO. The client asks at Open and stamps its injected
+ * frames with the answer, so the address the stack believes and the address on
+ * the wire are one value by construction, not two source files agreeing on a
+ * literal.
+ */
+#define TS98_IOC_GET_MAC \
+        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81B, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /*
  * Frame shapes the sweep can ask for. Each is one hypothesis about why an
@@ -453,6 +462,24 @@ typedef struct _TS98_RAW_STATS {
 } TS98_RAW_STATS, *PTS98_RAW_STATS;
 
 /*
+ * TS98_IOC_GET_MAC output: the address plus its provenance.
+ *
+ * The provenance is the point. "The adapter reports 02-54-39-38-00-01" is
+ * worthless on its own, because that is BOTH the configured default AND the
+ * never-configured fallback. Source says which; RawLen/Raw/MacStatus say what
+ * the configuration read actually returned, so the first guest run tells us
+ * whether NdisReadNetworkAddress works on 9x at all.
+ */
+typedef struct _TS98_MAC_INFO {
+    unsigned char Mac[6];
+    unsigned char Pad[2];
+    ULONG         Source;      /* 0 = built-in default, 1 = from configuration */
+    ULONG         RawLen;      /* bytes NdisReadNetworkAddress reported */
+    unsigned char Raw[16];     /* up to the first 16 of them, verbatim */
+    ULONG         MacStatus;   /* the NDIS_STATUS it returned */
+} TS98_MAC_INFO, *PTS98_MAC_INFO;
+
+/*
  * OID trace. A ring, not a histogram: the ORDER is the information. "ARP set
  * the filter and TCP/IP never queried media status" and "TCP/IP queried media
  * status forty times" look identical in a histogram and obvious here.
@@ -637,6 +664,22 @@ typedef struct _TS98_ADAPTER {
     ULONG          RawRejected;
     ULONG          RawLastLen;
     ULONG          RawMaxLen;
+    /*
+     * TSH6: the station address this adapter actually uses, and how it got it.
+     *
+     * MacFromConfig answers "did the INF parameter arrive, or did we fall back
+     * to the built-in default?" -- two very different statements that both look
+     * like a plausible MAC. MacRawLen/MacRaw keep what NdisReadNetworkAddress
+     * handed back verbatim (Windows 9x stores the address as the STRING
+     * "02-54-39-38-00-01"; NT stores six bytes; which one reaches a 9x miniport
+     * is measured here rather than assumed) and MacStatus is the NDIS_STATUS it
+     * returned. All three ride out on TS98_IOC_GET_MAC.
+     */
+    unsigned char  StationMac[6];
+    ULONG          MacFromConfig;
+    ULONG          MacRawLen;
+    unsigned char  MacRaw[16];
+    ULONG          MacStatus;
 } TS98_ADAPTER, *PTS98_ADAPTER;
 
 /* Payload we can accept, in bytes, excluding the Ethernet header. */
@@ -681,23 +724,164 @@ static USHORT Ts98Checksum(IN const unsigned char *p, IN UINT len)
 /* ------------------------------------------------------------------ */
 
 /*
- * Test F: the station MAC. i217 (info.c:215ff) documents why this must not
- * be zero: "if it is zero, replies come back addressed to 00:00:00:00:00:00
- * and the RX filter drops them". The frame builder stamps this same array
- * into every frame's source MAC and the OID handlers return it verbatim, so
- * the wire bytes and the OID answer can never disagree.
+ * The FALLBACK station MAC -- not "our" address. i217 (info.c:215ff) documents
+ * why a station address must not be zero: "if it is zero, replies come back
+ * addressed to 00:00:00:00:00:00 and the RX filter drops them".
+ *
+ * TSH6 makes the station address PER ADAPTER (TS98_ADAPTER.StationMac), read
+ * from the INF's NetworkAddress parameter during MiniportInitialize. Until
+ * then every ts98 machine presented this same address, which is two machines
+ * on one LAN sharing a MAC -- invisible while each guest is its own L2 island
+ * (the client strips and rebuilds L2 per guest), and wrong the moment they are
+ * not. `ts98 setup` now writes a per-machine value into the adapter's registry
+ * key; this array is what a never-provisioned machine falls back on.
+ *
+ * Nothing reads this array directly any more. Ts98StationMac() returns the
+ * adapter's address when one exists, so the frame builder and the OID answer
+ * still can never disagree -- the invariant the original comment asked for.
  */
-static const unsigned char Ts98MacAddr[6] = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x01 };
+static const unsigned char Ts98MacDefault[6] = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x01 };
 
 /*
  * Test G: the MAC of the PEER the injected ARP request claims to come from
- * (10.99.0.2). It MUST differ from Ts98MacAddr: an ARP request whose sender
+ * (10.99.0.2). It MUST differ from the station MAC: an ARP request whose sender
  * hardware address is our own station address says "10.99.0.2 lives at the
  * same MAC as 10.99.0.1", which is not a request the stack can answer sanely.
  * Locally administered (bit 1 of byte 0), unicast (bit 0 clear), same prefix
  * as ours so the two read as one family in any dump.
  */
 static const unsigned char Ts98PeerMac[6] = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x02 };
+
+/*
+ * The station address to stamp on a frame. Every builder and every OID that
+ * answers with "our" address goes through here, so the wire bytes and the OID
+ * answer share one source by construction.
+ */
+static const unsigned char *Ts98StationMac(VOID)
+{
+    if (Ts98CurrentAdapter != NULL) {
+        return Ts98CurrentAdapter->StationMac;
+    }
+    return Ts98MacDefault;
+}
+
+/*
+ * Accept whatever NdisReadNetworkAddress handed us and produce six bytes.
+ *
+ * Two forms parse, because only one of them is documented:
+ *
+ *   Len == 6                the NT layout: six raw bytes.
+ *   12..32 hex digits,      what Windows 9x keeps. Measured on the guest,
+ *   separators optional     Class\Net\0005\NetworkAddress is the REG_SZ
+ *                           "02-54-39-38-00-01" (docs/20 11). Whether the NDI
+ *                           layer converts that to binary before a miniport
+ *                           sees it is precisely what TS98_MAC_INFO exists to
+ *                           find out, so both parse and the run says which
+ *                           one happened.
+ *
+ * Rejected: a multicast address (bit 0 of byte 0 -- a station address cannot be
+ * a group address) and all-zero (i217's warning above).
+ *
+ * The locally-administered bit is NOT forced on. Our generated addresses carry
+ * it already, and forcing it would silently corrupt a real registered address
+ * somebody typed into the adapter's Advanced page.
+ */
+static BOOLEAN Ts98ParseMac(IN PVOID Addr, IN UINT Len, OUT unsigned char Out[6])
+{
+    unsigned char m[6];
+    const unsigned char *p = (const unsigned char *)Addr;
+    UINT i, digits, v, hi;
+
+    if (Addr == NULL || Len == 0) {
+        return FALSE;
+    }
+    if (Len == 6) {
+        NdisMoveMemory(m, p, 6);
+    } else if (Len >= 12 && Len <= 32) {
+        digits = 0; hi = 0;
+        memset(m, 0, sizeof(m));
+        for (i = 0; i < Len; i++) {
+            unsigned char c = p[i];
+            if (c == '-' || c == ':' || c == ' ' || c == '\0') {
+                continue;
+            }
+            if (c >= '0' && c <= '9')      { v = (UINT)(c - '0'); }
+            else if (c >= 'A' && c <= 'F') { v = (UINT)(c - 'A' + 10); }
+            else if (c >= 'a' && c <= 'f') { v = (UINT)(c - 'a' + 10); }
+            else { return FALSE; }
+            if (digits >= 12) {
+                return FALSE;            /* more than six bytes of hex */
+            }
+            if ((digits & 1) == 0) { hi = v; }
+            else { m[digits / 2] = (unsigned char)((hi << 4) | v); }
+            digits++;
+        }
+        if (digits != 12) {
+            return FALSE;
+        }
+    } else {
+        return FALSE;
+    }
+
+    if ((m[0] & 0x01) != 0) {
+        return FALSE;                    /* multicast cannot be a station addr */
+    }
+    if (m[0] == 0 && m[1] == 0 && m[2] == 0 && m[3] == 0 && m[4] == 0 && m[5] == 0) {
+        return FALSE;
+    }
+    NdisMoveMemory(Out, m, 6);
+    return TRUE;
+}
+
+/*
+ * Seed the adapter's station address from the INF's NetworkAddress parameter.
+ *
+ * NdisOpenConfiguration / NdisReadNetworkAddress / NdisCloseConfiguration are
+ * the documented trio (ndis.h 5988/6040 in the DDK this builds with), and all
+ * three appear in the import table of SoftEther's working 9x miniport, so
+ * nothing here reaches for an unproven export. The buffer
+ * NdisReadNetworkAddress allocates is ours to free, with NdisFreeMemory.
+ *
+ * Every failure path leaves the default in place and the reason recorded: a
+ * machine with a malformed MAC should still come up and say so, which beats a
+ * driver that refuses to load and says nothing.
+ */
+static VOID Ts98ReadStationMac(IN PTS98_ADAPTER A,
+                               IN NDIS_HANDLE WrapperConfigurationContext)
+{
+    NDIS_STATUS Status = NDIS_STATUS_SUCCESS;
+    NDIS_HANDLE Cfg    = NULL;
+    PVOID       Addr   = NULL;
+    UINT        Len    = 0;
+
+    NdisMoveMemory(A->StationMac, Ts98MacDefault, 6);
+    A->MacFromConfig = 0;
+    A->MacRawLen     = 0;
+    A->MacStatus     = 0;
+    memset(A->MacRaw, 0, sizeof(A->MacRaw));
+
+    NdisOpenConfiguration(&Status, &Cfg, WrapperConfigurationContext);
+    A->MacStatus = (ULONG)Status;
+    if (Status != NDIS_STATUS_SUCCESS || Cfg == NULL) {
+        return;
+    }
+
+    NdisReadNetworkAddress(&Status, &Addr, &Len, Cfg);
+    A->MacStatus = (ULONG)Status;
+    if (Status == NDIS_STATUS_SUCCESS && Addr != NULL && Len > 0) {
+        unsigned char m[6];
+        A->MacRawLen = Len;
+        NdisMoveMemory(A->MacRaw, Addr, (Len < 16) ? Len : 16);
+        if (Ts98ParseMac(Addr, Len, m)) {
+            NdisMoveMemory(A->StationMac, m, 6);
+            A->MacFromConfig = 1;
+        }
+    }
+    if (Addr != NULL) {
+        NdisFreeMemory(Addr, 0, 0);
+    }
+    NdisCloseConfiguration(Cfg);
+}
 
 /*
  * Build one ICMP echo request aimed at Req->DstAddr into the caller's buffer.
@@ -720,8 +904,11 @@ static VOID Ts98BuildFrame(IN OUT unsigned char *f,
 
     /* --- Ethernet II, 14 bytes: broadcast to our own source MAC --- */
     f[0] = 0xFF; f[1] = 0xFF; f[2] = 0xFF; f[3] = 0xFF; f[4] = 0xFF; f[5] = 0xFF;
-    f[6] = Ts98MacAddr[0]; f[7] = Ts98MacAddr[1]; f[8] = Ts98MacAddr[2];
-    f[9] = Ts98MacAddr[3]; f[10] = Ts98MacAddr[4]; f[11] = Ts98MacAddr[5];
+    {
+        const unsigned char *our = Ts98StationMac();
+        f[6] = our[0]; f[7] = our[1]; f[8] = our[2];
+        f[9] = our[3]; f[10] = our[4]; f[11] = our[5];
+    }
     f[12] = 0x08; f[13] = 0x00;                       /* EtherType: IPv4 */
 
     /* --- IPv4, 20 bytes --- */
@@ -974,13 +1161,13 @@ static VOID Ts98BuildFrameV2(IN OUT unsigned char *f,
     if (mode != TS98_MODE_ARP_REQ &&
         mode != TS98_MODE_ARP_REQ_FOREIGN &&
         mode != TS98_MODE_ARP_REPLY) {
-        Ts98PutMac(sm, Ts98MacAddr);      /* IP: our own station MAC, as Test F */
+        Ts98PutMac(sm, Ts98StationMac()); /* IP: our own station MAC, as Test F */
         if (mode != TS98_MODE_ICMP_ECHO) {
-            Ts98PutMac(dm, Ts98MacAddr);  /* unicast: see the note above */
+            Ts98PutMac(dm, Ts98StationMac()); /* unicast: see the note above */
         }
     }
     if (mode == TS98_MODE_ICMP_UNI_OURMAC) {
-        Ts98PutMac(dm, Ts98MacAddr);
+        Ts98PutMac(dm, Ts98StationMac());
     }
     if (mode == TS98_MODE_ICMP_SRC_PEER) {
         Ts98PutMac(sm, Ts98PeerMac);
@@ -999,7 +1186,7 @@ static VOID Ts98BuildFrameV2(IN OUT unsigned char *f,
     }
     if (mode == TS98_MODE_ARP_REPLY) {
         Ts98EthHead(f, dm, sm, 0x0806);
-        Ts98ArpAt(f, 2, sm, Req->SrcAddr, Ts98MacAddr, Req->DstAddr);
+        Ts98ArpAt(f, 2, sm, Req->SrcAddr, Ts98StationMac(), Req->DstAddr);
         return;
     }
 
@@ -1872,6 +2059,29 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
             Irp->IoStatus.Information = sizeof(TS98_RAW_STATS);
             Irp->IoStatus.Status      = STATUS_SUCCESS;
 
+        } else if (Code == TS98_IOC_GET_MAC) {
+            ULONG OutLen = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+            PTS98_MAC_INFO MI = (PTS98_MAC_INFO)Irp->AssociatedIrp.SystemBuffer;
+            PTS98_ADAPTER  A  = Ts98CurrentAdapter;
+
+            if (MI == NULL || OutLen < sizeof(TS98_MAC_INFO)) {
+                Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            memset(MI, 0, sizeof(*MI));
+            if (A != NULL) {
+                NdisMoveMemory(MI->Mac, A->StationMac, 6);
+                MI->Source    = A->MacFromConfig;
+                MI->RawLen    = A->MacRawLen;
+                NdisMoveMemory(MI->Raw, A->MacRaw, 16);
+                MI->MacStatus = A->MacStatus;
+            } else {
+                /* No adapter yet: report the fallback honestly as source 0. */
+                NdisMoveMemory(MI->Mac, Ts98MacDefault, 6);
+            }
+            Irp->IoStatus.Information = sizeof(TS98_MAC_INFO);
+            Irp->IoStatus.Status      = STATUS_SUCCESS;
+
         } else if (Code == TS98_IOC_STATS2) {
             ULONG OutLen = Stack->Parameters.DeviceIoControl.OutputBufferLength;
             PTS98_STATS2 S2 = (PTS98_STATS2)Irp->AssociatedIrp.SystemBuffer;
@@ -2102,7 +2312,6 @@ NDIS_STATUS Ts98MiniportInitialize(
     UNREFERENCED_PARAMETER(OpenErrorStatus);
     UNREFERENCED_PARAMETER(MediumArray);
     UNREFERENCED_PARAMETER(MediumArraySize);
-    UNREFERENCED_PARAMETER(WrapperConfigurationContext);
 
     if (SelectedMediumIndex != NULL) {
         *SelectedMediumIndex = 0;
@@ -2137,6 +2346,14 @@ NDIS_STATUS Ts98MiniportInitialize(
      * media-connect indication at all (see the link-state note above).
      */
     A->MediaState = NdisMediaStateConnected;
+
+    /*
+     * TSH6: the station address, from the INF's NetworkAddress parameter,
+     * before anything can query it or stamp a frame. That is the same
+     * connection key the adapter's Advanced page writes, so Control Panel and
+     * `ts98 setup` are both real configuration paths for it.
+     */
+    Ts98ReadStationMac(A, WrapperConfigurationContext);
 
     /*
      * NdisInterfaceInternal, NOT NdisInterfacePci: we are a root-enumerated
@@ -2619,7 +2836,7 @@ static const NDIS_OID Ts98SupportedOids[] = {
  *     indicate receive packets to that protocol".
  *
  * Test F therefore stores and reports the filter, answers the station MAC
- * with the frame's own source MAC (Ts98MacAddr), and fills in the rest of
+ * with the frame's own source MAC (Ts98StationMac()), and fills in the rest of
  * the set with defensible values. OIDs OUTSIDE this list keep the lie -
  * NOT_SUPPORTED for them crashed the guest at boot in three builds
  * (docs/20 10.6l), and VMini's own NOT_SUPPORTED default is not portable
@@ -2742,7 +2959,9 @@ NDIS_STATUS Ts98MiniportQueryInformation(
 
     case OID_802_3_PERMANENT_ADDRESS:
     case OID_802_3_CURRENT_ADDRESS:
-        pInfo   = (PVOID)Ts98MacAddr;
+        /* Per-adapter (TSH6). The adapter outlives the request, so pointing
+         * into it is safe -- and it is the only copy of the truth. */
+        pInfo   = (PVOID)A->StationMac;
         CopyLen = 6;
         break;
 
