@@ -77,7 +77,6 @@ Open:
 | `ts98probe.c` | single-shot capability/state probe |
 | `ts98sweep.c` | test harness: `peek`, `pull`, inject and capture modes |
 | `build.bat` / `buildprobe.bat` / `buildsweep.bat` / `buildall.bat` | VC6 + DDK command-line builds |
-| `diag*.bat`, `cleanup.bat`, `hello.c` | scratch diagnostics from bring-up |
 
 ## Build environment
 
