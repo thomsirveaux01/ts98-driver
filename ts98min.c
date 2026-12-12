@@ -719,8 +719,24 @@ typedef struct _TS98_ADAPTER {
     ULONG          MacStatus;
 } TS98_ADAPTER, *PTS98_ADAPTER;
 
-/* Payload we can accept, in bytes, excluding the Ethernet header. */
-#define TS98_MTU  1500
+/*
+ * Payload we can accept, in bytes, excluding the Ethernet header.
+ *
+ * 1400, not 1500, because that is what the tunnel can carry: the client hands
+ * tsnet DefaultMTU 1400 (ts98 net/ts98tun/dev_windows.go), and a real tailscaled
+ * uses ~1280. Advertising 1500 told Windows it could hand us 1500-byte IP packets
+ * the tunnel had nowhere to put -- the frame is larger than the tunnel. Nothing
+ * was observably lost at 1500 (UDP 64..2000 went through both ways), which is why
+ * this is a correctness fix rather than a bug fix; but the two numbers must agree,
+ * or the mismatch is a standing surprise for whoever reads this next.
+ *
+ * What 9x is now told: OID_GEN_MAXIMUM_FRAME_SIZE = 1400, and
+ * OID_GEN_MAXIMUM_TOTAL_SIZE = 1414 (1400 + TS98_ETH_HLEN), which is the NDIS
+ * meaning of those OIDs -- TOTAL includes the Ethernet header. TS98_TXQ_FRAME and
+ * TS98_RAW_FRAME stay at 1536: a buffer bigger than we need is harmless, a small
+ * one is not.
+ */
+#define TS98_MTU  1400
 
 /*
  * The NDIS wrapper handle, obtained in DriverEntry from NdisMInitializeWrapper
