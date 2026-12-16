@@ -99,6 +99,8 @@
                                       METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define TS98_IOC_GET_MAC     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81B, \
                                       METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define TS98_IOC_RAWSTATS2   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81D, \
+                                      METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /*
  * Tripwires. Every one of these was derived from ts98min.c rather than
@@ -139,6 +141,9 @@
 #if TS98_IOC_GET_MAC     != 0x0022206CUL
 #error "TS98_IOC_GET_MAC drifted from ts98min.c"
 #endif
+#if TS98_IOC_RAWSTATS2   != 0x00222074UL
+#error "TS98_IOC_RAWSTATS2 drifted from ts98min.c"
+#endif
 
 /*
  * BUILD TAG -- must equal TS98_BUILD_TAG in ts98min.c, VERBATIM.
@@ -153,7 +158,7 @@
  * Bump BOTH files, in the same edit, every time the driver's tag changes.
  * The check itself stays fatal: its whole job is to catch a stale .sys.
  */
-#define TS98_BUILD_TAG   0x54534837ul      /* 'T' 'S' 'H' '7' == ts98min.c */
+#define TS98_BUILD_TAG   0x54534838ul      /* 'T' 'S' 'H' '8' == ts98min.c */
 
 #define TS98_MODE_ARP_REQ          0
 #define TS98_MODE_ICMP_ECHO        1
@@ -187,6 +192,21 @@ typedef struct _TS98_RAW_STATS {
     ULONG RawLastLen;
     ULONG RawMaxLen;
 } TS98_RAW_STATS;
+
+/* TSH8: six frozen fields + the ARP-routing counters and the adjust
+ * measurement. Must match TS98_RAW_STATS2 in ts98min.c exactly. */
+typedef struct _TS98_RAW_STATS2 {
+    ULONG RawInjected;
+    ULONG RawIndicated;
+    ULONG RawBusy;
+    ULONG RawRejected;
+    ULONG RawLastLen;
+    ULONG RawMaxLen;
+    ULONG ArpRouted;
+    ULONG ArpRejected;
+    ULONG ArpBusy;
+    ULONG RawAdjustedObserved;
+} TS98_RAW_STATS2;
 
 #define TS98_TX_RING   24
 #define TS98_TX_SNAP   64
@@ -1094,7 +1114,7 @@ int main(int argc, char **argv)
      * checks: SWP5's rt mode died on a 42-byte ARP frame, and the driver tag
      * was identical in both builds, so the log alone could not say which
      * probe produced it. Say which probe ran, every time. */
-    Emit("probe     SWP9  2026-12-10  (rt +bcastarp / +cannedarp ARP variants)\n");
+    Emit("probe     SWP10 2026-12-16  (TSH8: raw ARP routed through canned slot; RAWSTATS2)\n");
     Emit("device    %s\n", TS98_DEV);
     Emit("our-ip    %u.%u.%u.%u\n", ourIp[0], ourIp[1], ourIp[2], ourIp[3]);
     Emit("foreign   %u.%u.%u.%u  (nobody answers this one)\n",
@@ -1425,23 +1445,32 @@ int main(int argc, char **argv)
      * `raw` injects nothing at all; it only reads. Run `raw` after a crash.
      * ================================================================== */
     if (rawMode) {
-        TS98_RAW_STATS rs;
+        TS98_RAW_STATS2 rs2;
 
         Emit("\nmode                    RAW COUNTERS ONLY (injects nothing)\n");
-        memset(&rs, 0, sizeof(rs));
+        memset(&rs2, 0, sizeof(rs2));
         bytes = 0;
-        if (DeviceIoControl(h, TS98_IOC_RAWSTATS, NULL, 0, &rs, sizeof(rs),
+        if (DeviceIoControl(h, TS98_IOC_RAWSTATS2, NULL, 0, &rs2, sizeof(rs2),
                             &bytes, NULL)) {
-            Emit("  injected                 %lu\n", (unsigned long)rs.RawInjected);
-            Emit("  indicated                %lu\n", (unsigned long)rs.RawIndicated);
-            Emit("  busy                     %lu\n", (unsigned long)rs.RawBusy);
-            Emit("  rejected                 %lu\n", (unsigned long)rs.RawRejected);
-            Emit("  last frame length        %lu\n", (unsigned long)rs.RawLastLen);
-            Emit("  longest frame accepted   %lu\n", (unsigned long)rs.RawMaxLen);
+            Emit("  injected                 %lu\n", (unsigned long)rs2.RawInjected);
+            Emit("  indicated                %lu\n", (unsigned long)rs2.RawIndicated);
+            Emit("  busy                     %lu\n", (unsigned long)rs2.RawBusy);
+            Emit("  rejected                 %lu\n", (unsigned long)rs2.RawRejected);
+            Emit("  last frame length        %lu\n", (unsigned long)rs2.RawLastLen);
+            Emit("  longest frame accepted   %lu\n", (unsigned long)rs2.RawMaxLen);
             Emit("  indicated minus injected %ld\n",
-                 (long)rs.RawIndicated - (long)rs.RawInjected);
+                 (long)rs2.RawIndicated - (long)rs2.RawInjected);
+            /* TSH8 additions */
+            Emit("  arp routed (canned)      %lu\n", (unsigned long)rs2.ArpRouted);
+            Emit("  arp rejected (len != 60) %lu\n", (unsigned long)rs2.ArpRejected);
+            Emit("  arp busy (no free slot)  %lu\n", (unsigned long)rs2.ArpBusy);
+            Emit("  buffer len after adjust  %lu  (1536 = adjust is a no-op\n",
+                 (unsigned long)rs2.RawAdjustedObserved);
+            Emit("                               on 9x; 60 = adjust works)\n");
         } else {
-            Emit("  RAWSTATS failed, GetLastError=%lu\n", GetLastError());
+            Emit("  RAWSTATS2 failed, GetLastError=%lu\n", GetLastError());
+            Emit("  (A pre-TSH8 driver has no RAWSTATS2 -- the tag check above\n");
+            Emit("   should already have stopped the run if that is what happened.)\n");
         }
         Emit("\n  These are the driver's counters since it loaded, not this\n");
         Emit("  process's. They survive a user-mode crash, which is the whole\n");
@@ -1686,6 +1715,31 @@ int main(int argc, char **argv)
             Emit("  longest frame accepted   %lu bytes\n", (unsigned long)rs1.RawMaxLen);
             Emit("  indicated minus injected %ld   (0 = every raw frame went up)\n",
                  (long)rs1.RawIndicated - (long)rs1.RawInjected);
+        }
+
+        /*
+         * TSH8: the RAWSTATS2 read. ArpRouted tells us the ARP reply took
+         * the canned path (on a TSH8 driver the routing is unconditional),
+         * ArpBusy/ArpRejected say whether the canned queue could take it,
+         * and RawAdjustedObserved is the measurement that retires or
+         * confirms the NdisAdjustBufferLength-is-a-no-op hypothesis
+         * regardless of which way the verdict goes.
+         */
+        {
+            TS98_RAW_STATS2 rs2;
+            memset(&rs2, 0, sizeof(rs2));
+            bytes = 0;
+            if (DeviceIoControl(h, TS98_IOC_RAWSTATS2, NULL, 0, &rs2, sizeof(rs2),
+                                &bytes, NULL)) {
+                Emit("  rawstats2              arp-routed %lu arp-rejected %lu arp-busy %lu\n",
+                     (unsigned long)rs2.ArpRouted, (unsigned long)rs2.ArpRejected,
+                     (unsigned long)rs2.ArpBusy);
+                Emit("  buffer len after adjust %lu   (1536 = NdisAdjustBufferLength\n",
+                     (unsigned long)rs2.RawAdjustedObserved);
+                Emit("                           is a no-op on 9x; 60 = it works)\n");
+            } else {
+                Emit("  RAWSTATS2 failed, GetLastError=%lu\n", GetLastError());
+            }
         }
 
         Emit("\n--- verdict ---\n");

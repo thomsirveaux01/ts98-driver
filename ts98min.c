@@ -98,7 +98,7 @@
 /* MUST be bumped together with TS98_BUILD_TAG in ts98sweep.c -- the probe
  * aborts on a mismatch, and on 2026-12-10 a bump made only here caused the
  * first TSH4 pull run to be thrown away as "INVALID". */
-#define TS98_BUILD_TAG    0x54534837ul      /* 'T' 'S' 'H' '7' */
+#define TS98_BUILD_TAG    0x54534838ul      /* 'T' 'S' 'H' '8' */
 /*
  * TSH7 = TSH6 minus ONE call, and that call was a double free.
  *
@@ -207,6 +207,16 @@
  */
 #define TS98_IOC_GET_MAC \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81B, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/*
+ * TSH8 -- RAWSTATS2. Same "new struct, new code, old struct frozen" rule as
+ * RAWSTATS over STATS2: the RAW_STATS struct is already 24 bytes and an
+ * older probe passes exactly that as its output length, so growing it in
+ * place would overflow the caller's buffer. RAWSTATS2 carries the six
+ * original fields plus the TSH8 ARP-routing counters and the
+ * RawAdjustedObserved measurement (see TS98_RAW_STATS2).
+ */
+#define TS98_IOC_RAWSTATS2 \
+        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81D, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /*
  * Frame shapes the sweep can ask for. Each is one hypothesis about why an
@@ -499,6 +509,37 @@ typedef struct _TS98_RAW_STATS {
 } TS98_RAW_STATS, *PTS98_RAW_STATS;
 
 /*
+ * TSH8: RAWSTATS plus the ARP-routing counters and the buffer-length
+ * measurement. The first six fields MUST stay in the same order as
+ * TS98_RAW_STATS so a reader can copy the old dump code forward; the
+ * four appended fields are the new information.
+ *
+ * ArpRouted     -- ARP reply (ethertype 0x0806, exactly 60 bytes) queued
+ *                  through a CANNED RxSlot instead of the raw ring.
+ * ArpRejected   -- ARP-ethertyped frame that was not exactly 60 bytes.
+ * ArpBusy       -- every RxSlot was busy at ARP-inject time.
+ * RawAdjustedObserved -- what NdisQueryBuffer reported as the buffer length
+ *                  right after NdisAdjustBufferLength(R->Buffer, R->Len) in
+ *                  the DPC. If NdisAdjustBufferLength is a no-op on 9x this
+ *                  stays at the slot's ALLOCATED size (1536) forever, which
+ *                  is the measurement behind the raw-ARP hypothesis; if it
+ *                  reads back R->Len (60), the adjust works and the raw-ARP
+ *                  failure had some other cause.
+ */
+typedef struct _TS98_RAW_STATS2 {
+    ULONG RawInjected;
+    ULONG RawIndicated;
+    ULONG RawBusy;
+    ULONG RawRejected;
+    ULONG RawLastLen;
+    ULONG RawMaxLen;
+    ULONG ArpRouted;
+    ULONG ArpRejected;
+    ULONG ArpBusy;
+    ULONG RawAdjustedObserved;
+} TS98_RAW_STATS2, *PTS98_RAW_STATS2;
+
+/*
  * TS98_IOC_GET_MAC output: the address plus its provenance.
  *
  * The provenance is the point. "The adapter reports 02-54-39-38-00-01" is
@@ -701,6 +742,11 @@ typedef struct _TS98_ADAPTER {
     ULONG          RawRejected;
     ULONG          RawLastLen;
     ULONG          RawMaxLen;
+    /* TSH8: ARP-routed-through-canned-slot counters + the adjust measurement */
+    ULONG          ArpRouted;
+    ULONG          ArpRejected;
+    ULONG          ArpBusy;
+    ULONG          RawAdjustedObserved;
     /*
      * TSH6: the station address this adapter actually uses, and how it got it.
      *
@@ -1425,6 +1471,19 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
 
         if (R->Queued) {
             NdisAdjustBufferLength(R->Buffer, R->Len);
+            /*
+             * TSH8 measurement: what length does the buffer actually report
+             * AFTER the adjust? NdisQueryBuffer is already imported (the
+             * capture path uses it), so this costs no new import. The value
+             * rides out on RAWSTATS2.RawAdjustedObserved. Recorded on every
+             * raw indication, so the last one before a read is the answer.
+             */
+            {
+                PVOID qVa  = NULL;
+                UINT  qLen = 0;
+                NdisQueryBuffer(R->Buffer, &qVa, &qLen);
+                A->RawAdjustedObserved = (ULONG)qLen;
+            }
             NdisMIndicateReceivePacket(A->AdapterHandle,
                                        &R->Packet,
                                        1);
@@ -2043,6 +2102,79 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                 Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
                 break;
             }
+            /*
+             * TSH8: ARP takes the CANNED path, not the raw ring.
+             *
+             * Hypothesis (docs/20 old 10.20): raw-injected frames are
+             * indicated at the buffer's ALLOCATED length when
+             * NdisAdjustBufferLength is a no-op on 9x -- every raw frame
+             * arrives as a 1536-byte indication. IP input tolerates that
+             * (it trusts the IP total-length field); ARP input is
+             * length-strict and drops. The canned mode-12 path works
+             * precisely because RxSlot buffers are allocated at exactly
+             * TS98_FRAME_LEN (60). L2 destination (broadcast vs unicast)
+             * was already ruled out as a variable by SWP9.
+             *
+             * Rather than gamble on the hypothesis, ARP ethertyped frames
+             * are routed through the proven canned queue regardless: the
+             * frame must be exactly 60 bytes (an ARP-over-Ethernet frame is
+             * 42 bytes of content padded to the 60-byte minimum), gets
+             * copied into a free RxSlot, and is indicated through the
+             * 60-byte-allocated persistent buffer. Non-ARP frames keep the
+             * raw ring untouched. RawAdjustedObserved on RAWSTATS2 measures
+             * whether the underlying hypothesis was true either way.
+             */
+            if (Req->Data[12] == 0x08 && Req->Data[13] == 0x06) {
+                ULONG   i;
+                BOOLEAN aqueued = FALSE;
+
+                if (Req->Len != (ULONG)TS98_FRAME_LEN) {
+                    A->ArpRejected++;
+                    Ts98WriteUlong(Irp, Stack, 0ul);
+                    Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+                    break;
+                }
+                for (i = 0; i < TS98_RX_SLOTS; i++) {
+                    TS98_RX_SLOT *S = &A->RxSlots[i];
+                    PNDIS_PACKET  Pkt;
+                    ULONG         k;
+
+                    if (S->Queued != 0) {
+                        continue;
+                    }
+                    Pkt = S->Packet;
+                    if (Pkt == NULL) {
+                        A->PacketPoolFails++;
+                        continue;
+                    }
+                    /* Exactly TS98_FRAME_LEN bytes; Req->Len == 60 is
+                     * already guaranteed above, and S->Frame is that size. */
+                    for (k = 0; k < (ULONG)TS98_FRAME_LEN; k++) {
+                        S->Frame[k] = Req->Data[k];
+                    }
+                    NdisReinitializePacket(Pkt);
+                    NDIS_SET_PACKET_HEADER_SIZE(Pkt, TS98_ETH_HLEN);
+                    NDIS_SET_PACKET_STATUS(Pkt, NDIS_STATUS_SUCCESS);
+                    NdisChainBufferAtFront(Pkt, S->Buffer);
+
+                    S->Packet  = Pkt;
+                    S->Queued = 1;      /* set LAST, same rule as everywhere */
+                    A->LastId = Req->Id;
+                    aqueued   = TRUE;
+                    break;
+                }
+                if (!aqueued) {
+                    A->ArpBusy++;
+                } else {
+                    A->ArpRouted++;
+                }
+                if (aqueued) {
+                    NdisSetTimer(&A->RecvTimer, 0);
+                }
+                Ts98WriteUlong(Irp, Stack, aqueued ? 1ul : 0ul);
+                Irp->IoStatus.Status = STATUS_SUCCESS;
+                break;
+            }
             {
                 ULONG i;
                 /*
@@ -2121,6 +2253,31 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                 RS->RawMaxLen    = A->RawMaxLen;
             }
             Irp->IoStatus.Information = sizeof(TS98_RAW_STATS);
+            Irp->IoStatus.Status      = STATUS_SUCCESS;
+
+        } else if (Code == TS98_IOC_RAWSTATS2) {
+            ULONG OutLen = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+            PTS98_RAW_STATS2 RS2 = (PTS98_RAW_STATS2)Irp->AssociatedIrp.SystemBuffer;
+            PTS98_ADAPTER    A   = Ts98CurrentAdapter;
+
+            if (RS2 == NULL || OutLen < sizeof(TS98_RAW_STATS2)) {
+                Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            memset(RS2, 0, sizeof(*RS2));
+            if (A != NULL) {
+                RS2->RawInjected         = A->RawInjected;
+                RS2->RawIndicated        = A->RawIndicated;
+                RS2->RawBusy             = A->RawBusy;
+                RS2->RawRejected         = A->RawRejected;
+                RS2->RawLastLen          = A->RawLastLen;
+                RS2->RawMaxLen           = A->RawMaxLen;
+                RS2->ArpRouted           = A->ArpRouted;
+                RS2->ArpRejected         = A->ArpRejected;
+                RS2->ArpBusy             = A->ArpBusy;
+                RS2->RawAdjustedObserved = A->RawAdjustedObserved;
+            }
+            Irp->IoStatus.Information = sizeof(TS98_RAW_STATS2);
             Irp->IoStatus.Status      = STATUS_SUCCESS;
 
         } else if (Code == TS98_IOC_GET_MAC) {
