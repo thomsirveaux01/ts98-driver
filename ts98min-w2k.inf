@@ -1,0 +1,91 @@
+; ts98 Virtual Network Adapter for Windows 2000 / XP / Server 2003
+;
+; NT-shaped sibling of ts98min.inf (the 98 SE / ME INF, which stays as it was).
+; Modelled on the Win2003 DDK's netvmini.inf (root-enumerated virtual
+; miniport): root\ hardware ID, Ndi\Interfaces ndis5, %12% ServiceBinary,
+; BusNumber. No DevLoader/DeviceVxDs/DefUpper/DefLower -- those are 9x keys
+; and "are not supported for INF files that will be used on Windows 2000 and
+; later" (archived WDK, Specifying Binding Interfaces).
+;
+; Copyright (c) ts98. All Rights Reserved.
+
+[Version]
+Signature           = "$Windows NT$"
+Class               = Net
+ClassGUID           = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider            = %CompanyName%
+DriverVer           = 12/18/2026,4.25.0.9659
+
+[Manufacturer]
+%CompanyName%       = Ts98
+
+[SourceDisksNames]
+1 = %DiskDescription%,,,""
+
+[SourceDisksFiles]
+TS98MIN.SYS         = 1,,
+
+;-------------------------------------------------------------------------------
+; Root-enumerated virtual miniport -- the devnode NDIS attaches an FDO to.
+; (netvmini.inf and ndiswdm.inf both enumerate as root\<Name>; a bare hardware
+; ID gives NDIS no stack, which is the measured code 10 with the 9x INF.)
+;-------------------------------------------------------------------------------
+[Ts98]
+%Ts98.DeviceDesc%   = Ts98.ndi, root\Ts98Miniport
+
+[Ts98.ndi]
+Characteristics     = 0x1 ; NCF_VIRTUAL
+AddReg              = Ts98.Reg
+CopyFiles           = Ts98.CopyFiles
+
+[Ts98.ndi.Services]
+AddService          = %Ts98.service.Name%, 2, Ts98.service, Ts98.eventlog
+
+[Ts98.Reg]
+HKR,                ,                       BusNumber,            0, "0"
+HKR, Ndi,           Service,               0, %Ts98.service.Name%
+HKR, Ndi\Interfaces, UpperRange,           0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange,           0, "ethernet"
+; the driver's MAC-override path reads this via NdisReadNetworkAddress
+HKR, Ndi\Params\NetworkAddress, ParamDesc, 0, %NetworkAddress%
+HKR, Ndi\Params\NetworkAddress, type,      0, "edit"
+HKR, Ndi\Params\NetworkAddress, LimitText, 0, "17"
+HKR, Ndi\Params\NetworkAddress, UpperCase, 0, "1"
+HKR, Ndi\Params\NetworkAddress, default,   0, %DefaultAddress%
+HKR, Ndi\Params\NetworkAddress, optional,  0, "0"
+
+[Ts98.CopyFiles]
+TS98MIN.SYS,,,2
+
+[Ts98.service]
+DisplayName         = %Ts98.service.DispName%
+Description         = %Ts98.service.Desc%
+ServiceType         = 1 ; SERVICE_KERNEL_DRIVER
+StartType           = 3 ; SERVICE_DEMAND_START
+ErrorControl        = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary       = %12%\TS98MIN.SYS
+LoadOrderGroup      = NDIS
+AddReg              = Ts98.TextModeFlags.Reg
+
+[Ts98.TextModeFlags.Reg]
+HKR, , TextModeFlags, 0x00010001, 0x0001
+
+[Ts98.eventlog]
+AddReg = Ts98.AddEventLog.Reg
+
+[Ts98.AddEventLog.Reg]
+HKR, , EventMessageFile, 0x00020000, "%SystemRoot%\System32\netevent.dll"
+HKR, , TypesSupported,   0x00010001, 7
+
+[DestinationDirs]
+Ts98.CopyFiles      = 12
+
+[Strings]
+CompanyName         = "ts98"
+DiskDescription     = "ts98 virtual adapter install disk"
+Ts98.service.Name   = "Ts98Miniport"
+Ts98.service.DispName = "ts98 Virtual Network Adapter"
+Ts98.service.Desc   = "ts98 Virtual Network Adapter"
+Ts98.DeviceDesc     = "ts98 Virtual Network Adapter"
+NetworkAddress      = "MAC Address"
+DefaultAddress      = "02-54-39-38-00-01"
