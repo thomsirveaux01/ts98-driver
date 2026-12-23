@@ -1,6 +1,6 @@
 ; ts98 Virtual Network Adapter for Windows 2000 / XP / Server 2003
 ;
-; NT-shaped sibling of ts98min.inf (the 98 SE / ME INF, which stays as it was).
+; NT-shaped sibling of TS98_9X.inf (the 98 SE / ME INF, which stays as it was).
 ; Modelled on the Win2003 DDK's netvmini.inf (root-enumerated virtual
 ; miniport): root\ hardware ID, Ndi\Interfaces ndis5, %12% ServiceBinary,
 ; BusNumber. No DevLoader/DeviceVxDs/DefUpper/DefLower -- those are 9x keys
@@ -89,7 +89,7 @@ Ts98.service.Desc   = "ts98 Virtual Network Adapter (NT)"
 ; A distinct description is load-bearing, not cosmetic: with the 9x INF's
 ; identical string on the same machine, the wizard collapsed the two models
 ; into one choice and SetupAPI reinstalled the 9x section onto the existing
-; node (measured 2026-12-18: selected ts98min-w2k.inf, setupapi.log shows
+; node (measured 2026-12-18: selected the W2K INF, setupapi.log shows
 ; "Installing section Ts98.install from d:\ts98min.inf", no root\ node made).
 Ts98.DeviceDesc     = "ts98 Virtual Network Adapter (NT)"
 NetworkAddress      = "MAC Address"

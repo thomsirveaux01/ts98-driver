@@ -21,7 +21,7 @@ on disk (172 files: SoftEther Neo9x, `sdz-mods/I217-LM_W98`, DDK VMini):
 | File | Provenance |
 |---|---|
 | `ts98min.c`, `w9xmem.c`, `compat.h`, `ts98probe.c`, `ts98sweep.c`, `*.bat` | written by us. Total overlap with the reference trees is **5 trivial lines**: `IoCompleteRequest(Irp, IO_NO_INCREMENT);`, one API-mandated parameter declaration, and three canonical pointer casts in a byte-copy loop. No third-party copyright or licence text. |
-| **`ts98min.inf`** | **NOT ours.** A modified derivative of SoftEther's **Neo9x** INF (Apache-2.0). It still carries `; http://www.softether.co.jp/`, `BUILD 9658`, `DriverVer 02/04/2018, 4.25.0.9658`, `DriverVersion "3.0.0.6631"`, `; Auto Generated 20180205_163608.732`, SoftEther's `KeepLink` advanced parameter, and a mangled `Copyright (c) ts98. All Rights Reserved.` header. |
+| **`TS98_9X.inf`** | **NOT ours.** A modified derivative of SoftEther's **Neo9x** INF (Apache-2.0). It still carries `; http://www.softether.co.jp/`, `BUILD 9658`, `DriverVer 02/04/2018, 4.25.0.9658`, `DriverVersion "3.0.0.6631"`, `; Auto Generated 20180205_163608.732`, SoftEther's `KeepLink` advanced parameter, and a mangled `Copyright (c) ts98. All Rights Reserved.` header. |
 
 The reference trees were **read, not pasted from**. `I217-LM_W98` is
 GPL-2.0-or-later (inherited from ReactOS) — a second reason this tree cannot be
@@ -73,7 +73,7 @@ Open:
 | `ts98min.c` | the miniport: entry points, OIDs, device object + IOCTL dispatch, capture ring, TX delivery ring, receive queue + timer DPC |
 | `w9xmem.c` | `memset`/`memcpy` — we link `/nodefaultlib`, so there is no CRT |
 | `compat.h` | forced include bridging the W2K DDK headers and what 9x needs |
-| `ts98min.inf` | setup file — **see Licensing: Neo9x derivative** |
+| `TS98_9X.inf` | setup file — **see Licensing: Neo9x derivative** |
 | `ts98probe.c` | single-shot capability/state probe |
 | `ts98sweep.c` | test harness: `peek`, `pull`, inject and capture modes |
 | `build.bat` / `buildprobe.bat` / `buildsweep.bat` / `buildall.bat` | VC6 + DDK command-line builds |
@@ -165,7 +165,7 @@ rather than a bigger first one.
 
 ## Install / upgrade
 
-Installed once through the Network applet with `ts98min.inf` ("Have Disk"),
+Installed once through the Network applet with `TS98_9X.inf` ("Have Disk"),
 landing at `C:\WINDOWS\SYSTEM\TS98MIN.SYS`, bound to TCP/IP.
 
 **Upgrading a build is a file swap, not a reinstall:** copy the new `.sys` over
