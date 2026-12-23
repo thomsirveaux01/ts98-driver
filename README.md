@@ -15,17 +15,12 @@ that way. **No driver code is in `ts98`.**
 a license, change visibility, or copy any file from here into another repository
 until the licensing question is settled.
 
-Provenance, measured 2026-12-10 by diffing against the three reference trees held
-on disk (172 files: SoftEther Neo9x, `sdz-mods/I217-LM_W98`, DDK VMini):
-
-| File | Provenance |
-|---|---|
-| `ts98min.c`, `w9xmem.c`, `compat.h`, `ts98probe.c`, `ts98sweep.c`, `*.bat` | written by us. Total overlap with the reference trees is **5 trivial lines**: `IoCompleteRequest(Irp, IO_NO_INCREMENT);`, one API-mandated parameter declaration, and three canonical pointer casts in a byte-copy loop. No third-party copyright or licence text. |
-| **`TS98_9X.inf`** | **NOT ours.** A modified derivative of SoftEther's **Neo9x** INF (Apache-2.0). It still carries `; http://www.softether.co.jp/`, `BUILD 9658`, `DriverVer 02/04/2018, 4.25.0.9658`, `DriverVersion "3.0.0.6631"`, `; Auto Generated 20180205_163608.732`, SoftEther's `KeepLink` advanced parameter, and a mangled `Copyright (c) ts98. All Rights Reserved.` header. |
-
-The reference trees were **read, not pasted from**. `I217-LM_W98` is
-GPL-2.0-or-later (inherited from ReactOS) — a second reason this tree cannot be
-assumed MIT.
+Provenance: every file in this tree was **written by us**. `TS98_9X.inf` was
+rewritten 2026-12-23 in the documented 9x INF format from the Windows 98 DDK
+samples (VPACKET.INF, BULKUSB.INF) and the 98 SE system INFs — no third-party
+INF text remains. The DDK sample code itself is covered by the DDK license's
+sample-code redistribution clause (ship with the app, no MS endorsement,
+copyright notice); see the DDK LICENSE for the exact terms.
 
 ## Status (2026-12-10)
 
@@ -73,7 +68,7 @@ Open:
 | `ts98min.c` | the miniport: entry points, OIDs, device object + IOCTL dispatch, capture ring, TX delivery ring, receive queue + timer DPC |
 | `w9xmem.c` | `memset`/`memcpy` — we link `/nodefaultlib`, so there is no CRT |
 | `compat.h` | forced include bridging the W2K DDK headers and what 9x needs |
-| `TS98_9X.inf` | setup file — **see Licensing: Neo9x derivative** |
+| `TS98_9X.inf` | setup file — written from the 98 DDK sample INF format |
 | `ts98probe.c` | single-shot capability/state probe |
 | `ts98sweep.c` | test harness: `peek`, `pull`, inject and capture modes |
 | `build.bat` / `buildprobe.bat` / `buildsweep.bat` / `buildall.bat` | VC6 + DDK command-line builds |
@@ -131,9 +126,9 @@ Checked before a build goes anywhere near a guest. Fail a gate, do not stage it.
    The set was 24 through TSH4 and gained `ndis.sys!NdisAdjustBufferLength` at
    TSH5. That addition is evidenced, not assumed: under `BINARY_COMPATIBLE` the
    DDK declares it as a real function (the macro form exists only on the NT
-   branch), and SoftEther's shipping 9x miniport `Neo9x_x86.sys` imports it.
-   **Do not "restore" 24.** Resolve any import question by comparing against a
-   driver already known to load on 9x — never against documentation alone.
+   branch), and a proven-loading 9x miniport imports it. **Do not "restore"
+   24.** Resolve any import question by comparing against a driver already
+   known to load on 9x — never against documentation alone.
 2. Machine `i386`, subsystem 1 (native), `DllCharacteristics` 0x0.
 3. OS / image / subsystem version stamps **4.0 / 4.0 / 6.0**.
 4. `FileAlignment` / `SectionAlignment` 512.

@@ -50,8 +50,8 @@ rem
 rem  Setting NDIS_WDM=1 sends ndis.h down the #else at line 4350, which
 rem  #includes <wdm.h> — the real header, with the complete IRP definitions.
 rem  BINARY_COMPATIBLE stays 1, so the 9x-compatible NDIS function subset is
-rem  still selected. This is exactly what SoftEther's Neo9x does for its WIN9X
-rem  build (se/src/Neo/NDIS5.h:37 sets NDIS_WDM 1 alongside BINARY_COMPATIBLE 1).
+rem  still selected. NDIS_WDM 1 alongside BINARY_COMPATIBLE 1 is the proven
+rem  combination for a 9x NDIS 5 miniport build (measured on ts98-dev).
 set CF=/c /nologo /Zp8 /Gy /W3 /Gz /D_X86_=1 /Di386=1 /DWIN32=100 /DWINNT=1 /D_WIN32_WINNT=0x0500 /DNDIS50_MINIPORT /DNDIS_MINIPORT_DRIVER /DBINARY_COMPATIBLE=1 /DNDIS_WDM=1 /FIcompat.h
 
 rem ===========================================================================

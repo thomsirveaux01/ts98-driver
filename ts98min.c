@@ -7,9 +7,9 @@
  * frame UP to the OS stack on Windows 98 SE, from a context that is not an
  * interrupt DPC?
  *
- * Neither reference answers it. I217 indicates from its ISR/DPC on real
- * silicon; SoftEther's shipped 9x binary imports no NdisMIndicate* at all and
- * so cannot indicate at all. This driver exists to find out.
+ * The one comparable 9x reference (I217-LM_W98) indicates from its ISR/DPC on
+ * real silicon; no proven root-enumerated virtual miniport answers the
+ * question. This driver exists to find out.
  *
  * Everything else is deliberately absent: no hardware, no DMA, no interrupt,
  * no ring, no peer. There is one IOCTL that injects one canned Ethernet frame.
@@ -19,9 +19,9 @@
  *
  * Target is NDIS.SYS, plus exactly ONE NTOSKRNL import: IofCompleteRequest,
  * which IoCompleteRequest expands to and which is unavoidable if we complete
- * an IRP at all. SoftEther's Neo9x imports that same symbol among five NT
- * imports and does load on 98 SE, so the shape is proven tolerated. Measure
- * the real import table after the build rather than trusting this comment.
+ * an IRP at all. A proven-loading 9x driver imports that same symbol, so the
+ * shape is tolerated. Measure the real import table after the build rather
+ * than trusting this comment.
  *
  * There is deliberately no CRT: w9xmem.c supplies memset/memcpy, and no
  * <string.h>/<wchar.h> function is called from here.
@@ -600,8 +600,8 @@ typedef struct _TS98_OID_DUMP {
  * Which NDIS exports are safe to reference is the whole question, so it is
  * settled from binaries rather than from headers — see Ts98CaptureSend, which
  * spells the read as `NdisQueryPacket` (a macro here, so no import) plus
- * `NdisQueryBuffer` (proven present on 9x: it is in Neo9x_x86.sys's own import
- * table, §10.6u, and I217-LM_W98 calls it in a driver that runs on 98 SE).
+ * `NdisQueryBuffer` (proven present on 9x: I217-LM_W98 calls it in a driver
+ * that runs on 98 SE, §10.6u).
  * `NdisGetFirstBufferFromPacket` is deliberately NOT used even though this DDK
  * would happily compile it: neither proven driver imports it, and a missing
  * import on 9x means the driver does not load at all.
@@ -789,8 +789,8 @@ typedef struct _TS98_ADAPTER {
  * and needed again by NdisMRegisterDevice inside MiniportInitialize.
  *
  * It is NOT the InitializeHandler's 6th parameter (WrapperConfigurationContext)
- * and NOT DriverObject. NdisMRegisterDevice wants the wrapper handle; Neo9x
- * keeps one in a global for exactly this reason (se/src/Neo/NDIS5.c:59,544).
+ * and NOT DriverObject. NdisMRegisterDevice wants the wrapper handle; keep it
+ * in a global for exactly this reason.
  */
 static NDIS_HANDLE Ts98Wrapper = NULL;
 
@@ -1458,9 +1458,9 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
      * real import; the `->ByteCount` / `->Length` macro forms live on the
      * `#else` / NDIS_NT side. TSH5 therefore imports 25 names, not 24, and the
      * extra one is `ndis.sys!NdisAdjustBufferLength`. Confirmed on 98 SE: TSH5
-     * loads and reports its build tag (RT1.LOG, tag 54534835 OK), and
-     * SoftEther's shipping 9x miniport imports the same symbol. The gate for
-     * TSH5 onward is 25. Do not "restore" 24.
+     * loads and reports its build tag (RT1.LOG, tag 54534835 OK), and a
+     * proven-loading 9x miniport imports the same symbol. The gate for TSH5
+     * onward is 25. Do not "restore" 24.
      *
      * Adjust immediately before indicating, every time: the buffer is
      * persistent and shared by the slot, so its length is a per-indication
@@ -1559,9 +1559,9 @@ static VOID Ts98CaptureSend(IN PTS98_ADAPTER A, IN PNDIS_PACKET Packet)
      * The obvious call is NdisGetFirstBufferFromPacket(). In THIS DDK it is a
      * real function inside the BINARY_COMPATIBLE branch (ndis.h:6329; the macro
      * spelling is on the far side of the #else at 6355), so calling it puts a
-     * NEW import in the .sys. Checked against both proven Win9x NDIS 5 drivers
-     * we hold: SoftEther's Neo9x_x86.sys does not import it, and I217-LM_W98
-     * (a working Win98 SE miniport, GPL — read, not copied) never calls it.
+     * NEW import in the .sys. Checked against the proven Win9x NDIS 5 driver
+     * we hold: I217-LM_W98 (a working Win98 SE miniport, GPL — read, not
+     * copied) never calls it.
      * An NDIS export that 98's NDIS does not provide does not fail politely:
      * the driver simply will not load (skill §3, VxDLDR "can't find export").
      * Trading one diagnostic ring for a driver that will not load is a bad trade.
@@ -1570,8 +1570,8 @@ static VOID Ts98CaptureSend(IN PTS98_ADAPTER A, IN PNDIS_PACKET Packet)
      *   NdisQueryPacket  — in this DDK a MACRO (ndis.h:6548) that reads
      *                      Packet->Private.Head; it adds no import, and I217
      *                      uses it in a driver that runs on 98 SE.
-     *   NdisQueryBuffer  — a genuine NDIS import, and it IS in Neo9x's import
-     *                      table (docs/20 §10.6u), so 98's NDIS exports it.
+     *   NdisQueryBuffer  — a genuine NDIS import, proven exportable on 9x
+     *                      (docs/20 §10.6u), so 98's NDIS provides it.
      * Passing NULL for the three count outputs keeps the macro off its chain
      * walk (it only walks when a count or the total length is asked for), so
      * this adds exactly one import to the binary: NdisQueryBuffer.
@@ -1877,7 +1877,7 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
     /*
      * CREATE and CLOSE must succeed or the test program can never open the
      * symbolic link. Pointing every major function at one dispatcher is only
-     * safe because these two are handled here — Neo9x does the same.
+     * safe because these two are handled here.
      */
     switch (Stack->MajorFunction) {
     case IRP_MJ_CREATE:

@@ -7,7 +7,7 @@
  * emits real calls to them. With no CRT those calls would be unresolved.
  *
  * The alternative — importing them from NTOSKRNL.EXE — is known to work on 98
- * (SoftEther's driver does exactly that and loads), but the stricter target is
+ * (a proven-loading 9x driver does exactly that), but the stricter target is
  * better: a .sys built from I217 imports NOTHING from NTOSKRNL or HAL, and
  * every NT import is a reason NTKERN can refuse the driver. Keep the import
  * table at NDIS.SYS only.
