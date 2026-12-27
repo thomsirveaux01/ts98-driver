@@ -1,56 +1,32 @@
 /*
  * ts98sweep.c -- one guest run, every frame shape, and the BYTES read back.
  *
- * WHY THIS EXISTS RATHER THAN ANOTHER RUN OF T98PROBE
+ * Why it exists: T98PROBE answers "did it reply, yes or no", which is too
+ * coarse to find WHICH frame byte the stack rejects (an injected ARP request
+ * crosses the NDIS boundary; ICMP on the same path does not). This tool
+ * injects a matrix of frame shapes in one guest run (guest cycles are the
+ * expensive resource), reads back what the OS actually transmitted, and
+ * dumps the driver's OID trace -- the first direct evidence of whether
+ * TCP/IP talks to this adapter at all or only ARP is.
  *
- * Test G settled the platform question: an injected ARP request crossed the
- * NDIS/protocol boundary and the stack answered it, 10 in / 10 out against a
- * +0 idle baseline (docs/20 sec.10.10). An ICMP echo on the SAME code path -
- * same IOCTL, same queue, same DPC, same packet form - still gets sent +0. So
- * the difference is in the frame bytes, and "did it reply, yes or no" is no
- * longer a fine enough question to find which byte.
- *
- * This tool does three things T98PROBE cannot:
- *
- *   1. It injects a MATRIX of frame shapes in one run. Guest cycles are the
- *      expensive resource; variants are nearly free.
- *   2. It reads back what the OS actually transmitted. "sent +1" was an
- *      inference that the stack replied; this shows the frame.
- *   3. It dumps the driver's OID trace, which is the first direct evidence of
- *      whether TCP/IP is talking to this adapter at all or only ARP is.
- *
- * ATTRIBUTION WITHOUT IDLE GAPS
- *
- * Every variant gets its OWN peer address, 10.99.0.(20+n). Anything the stack
- * sends in answer names that address, so a reply identifies the variant that
- * caused it and variants do not have to be separated by quiet windows. The
- * single idle baseline at the start still covers the background rate.
- *
- * THE GATES ARE NOT DECORATION
- *
- * The ARP control (variant 0) and the negative controls (bad IP checksum,
- * TTL 0, who-has-for-a-stranger) are what make the rest readable. If the
- * control fails, the run measured nothing. If a NEGATIVE control gets a reply,
- * the counter is measuring something other than replies and every positive
- * number in the run is void. The tool says which gate failed instead of
- * printing a verdict.
+ * Every variant gets its own peer address (10.99.0.(20+n)) so a reply names
+ * the variant that caused it without idle gaps between variants. The ARP
+ * control and negative controls are the readability gates: if the control
+ * fails the run measured nothing; if a negative control gets a reply every
+ * positive number is void.
  *
  * USAGE
  *   T98SWEEP <our-ip.a.b.c> [nocap] [count]
- *   T98SWEEP <our-ip> peek [p1|p2|p3]     read-only baseline (rung 8)
- *   T98SWEEP <our-ip> pull [p1|p2|p3] [secs]  phase 2: pull frames OUT of the
+ *   T98SWEEP <our-ip> peek [p1|p2|p3]        read-only baseline (rung 8)
+ *   T98SWEEP <our-ip> pull [p1|p2|p3] [secs] phase 2: pull frames OUT of the
  *                                            driver via READ_FRAME, spawning
  *                                            its own ping/arp traffic
- *
  *     our-ip  the address the ts98 adapter actually holds (check ipconfig
- *             FIRST - every variant is aimed at it, and if it is wrong every
- *             negative result in the run is meaningless)
- *     nocap   do not enable outbound frame capture, if you want the run
- *             without the one new kernel behaviour this driver added
+ *             FIRST -- every variant is aimed at it)
+ *     nocap   skip outbound frame capture (the one new kernel behaviour)
  *     count   injects per variant, default 3
  *
- * Written for Windows 98 SE. A-strings only: the W-suffixed exports are #120
- * stubs on 9x. Static CRT so the guest's msvcrt.dll version is irrelevant.
+ * A-strings only: the W-suffixed exports are #120 stubs on 9x. Static CRT.
  */
 
 #include <windows.h>
@@ -362,9 +338,7 @@ static void PeerFor(int variant, unsigned char out[4])
     out[3] = (unsigned char)(20 + variant);
 }
 
-/* ------------------------------------------------------------------ */
-/* decoding                                                            */
-/* ------------------------------------------------------------------ */
+/* decoding */
 
 /*
  * OID values taken from this DDK's own inc\w2k\ntddndis.h (lines 115-135 and
@@ -483,9 +457,7 @@ static void DecodeFrame(const TS98_TX_ENTRY *e)
          e->Truncated ? "  TRUNCATED" : "");
 }
 
-/* ------------------------------------------------------------------ */
-/* TSH5 round-trip frame building                                      */
-/* ------------------------------------------------------------------ */
+/* TSH5 round-trip frame building */
 
 /* RFC 1071, spelled out. Written here rather than trusted to a library for
  * the same reason the driver has its own: the bytes have to be right and
@@ -704,9 +676,7 @@ static int RtDrain(HANDLE h, DWORD ms, const unsigned char peer[4],
     return 0;
 }
 
-/* ------------------------------------------------------------------ */
-/* the driver calls                                                    */
-/* ------------------------------------------------------------------ */
+/* the driver calls */
 
 static int GetStats2(HANDLE h, TS98_STATS2 *s)
 {
@@ -826,9 +796,7 @@ static void ShowNewFrames(HANDLE h, ULONG *lastSeq,
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* the variant table                                                   */
-/* ------------------------------------------------------------------ */
+/* the variant table */
 
 #define EXPECT_YES     1     /* a reply is required for the run to be valid */
 #define EXPECT_NO      0     /* a reply here means the counter is lying     */
@@ -962,7 +930,6 @@ static int Ts98Spawn(const char *cmdline)
     return 1;
 }
 
-/* ------------------------------------------------------------------ */
 
 int main(int argc, char **argv)
 {
@@ -1183,7 +1150,7 @@ int main(int argc, char **argv)
         }
     }
 
-    /* ---------------- the driver's own state, before we touch it -------- */
+    /* the driver's own state, before we touch it */
     Emit("--- driver state at start ---\n");
     Emit("  PacketFilter        %08lX\n", start.PacketFilter);
     Emit("  FilterSetCount      %lu   (times a protocol SET the filter)\n",
@@ -1214,7 +1181,7 @@ int main(int argc, char **argv)
     Emit("  It is read here as evidence of BINDING state, not as a suspect.\n");
     Emit("\n");
 
-    /* ---------------- PEEK MODE: read and leave --------------------- */
+    /* PEEK MODE: read and leave */
     if (peekMode) {
         TS98_RING_DUMP ring;
         int   shown = 0;
@@ -1250,7 +1217,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* ---------------- PULL MODE: the phase-2 verdict ------------------ */
+    /* PULL MODE: the phase-2 verdict */
     if (pullMode) {
         TS98_FRAME_OUT f;
         TS98_TX_ENTRY  e;                 /* to reuse DecodeFrame unchanged */
@@ -1415,35 +1382,16 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* ==================================================================
-     * SWP7 -- THE TWO ISOLATION MODES.
-     *
-     * Why they exist. SWP6's first round-trip run (RT2.LOG) stopped dead at
-     * its very first inject: the log's last line is "raw stats before ... 0
-     * 0 0 0" and the guest answered "SWP6 caused an invalid page fault in
-     * module KERNEL32.DLL at 0167:bffa9332, EAX=00000000". Nothing after the
-     * INJECT_RAW call executed. That one fact does not separate three very
-     * different stories, and they need three different fixes:
-     *
-     *   (a) the ioctl itself faulted on the way in;
-     *   (b) the driver queued the frame and the receive DPC faulted while
-     *       indicating it -- the first time that DPC branch has ever run;
-     *   (c) the indication succeeded and the fault is downstream, inside
-     *       98's own ARP / IP input.
-     *
-     * The driver's raw counters live in the ADAPTER block and outlive a
-     * user-mode crash, so a second process can read what the crashed one
-     * actually managed to do:
-     *
-     *   injected 0, rejected 0   -> the ioctl never reached the queue
-     *   injected 1, indicated 0  -> queued; the DPC never pushed it up
-     *   injected 1, indicated 1  -> we handed it to the stack; the fault is
-     *                              below us, in 98's input path
-     *
-     * `arp` injects the ARP reply and NOTHING else, so a crash there is
-     * about a 60-byte ARP frame and not about the 1042-byte echo frame.
-     * `raw` injects nothing at all; it only reads. Run `raw` after a crash.
-     * ================================================================== */
+    /* SWP7 -- the two isolation modes. A raw inject used to fault the
+     * caller (invalid page fault in KERNEL32 right after INJECT_RAW); the
+     * fault could be in the ioctl, in the receive DPC indicating the frame,
+     * or downstream in 98's own ARP/IP input. The driver's raw counters live
+     * in the ADAPTER block and outlive a user-mode crash, so a second
+     * process can localize it: injected 0/rejected 0 -> never reached the
+     * queue; injected 1/indicated 0 -> the DPC never pushed it up;
+     * injected 1/indicated 1 -> the fault is below us. `arp` injects only
+     * the 60-byte ARP reply; `raw` injects nothing and only reads — run it
+     * after a crash. */
     if (rawMode) {
         TS98_RAW_STATS2 rs2;
 
@@ -1527,17 +1475,11 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* ==================================================================
-     * TSH5 -- THE ROUND TRIP, ON ONE MACHINE.
-     *
-     * Inject a complete, realistically sized frame from user mode, let the
-     * stack do what it does with it, and read the answer back out of the
-     * delivery ring. If a ~1 KB inbound frame produces the matching reply,
-     * the driver carries real traffic in both directions and everything
-     * that is left is the client: addresses, ARP on the peers' behalf,
-     * routes, and the tunnel. If it does not, the gap is here where we can
-     * see it -- not in front of a second node and a game that cannot start.
-     * ================================================================== */
+    /* TSH5 -- the round trip on one machine: inject a realistically sized
+     * frame, let the stack do what it does, read the answer out of the
+     * delivery ring. A matching reply proves the driver carries real traffic
+     * both directions and leaves only the client (addresses, proxy ARP,
+     * routes, tunnel); no reply localizes the gap here. */
     if (rtMode) {
         TS98_INJECT_RAW rq;
         TS98_RAW_STATS  rs0, rs1;
@@ -1577,7 +1519,7 @@ int main(int argc, char **argv)
             Emit("  tag check above would already have stopped the run.\n");
         }
 
-        /* ---- step 1: give the stack a MAC for the peer ---- */
+        /* step 1: give the stack a MAC for the peer */
         /*
          * THE OUTPUT ARGUMENTS ARE NOT OPTIONAL HERE. SWP6 passed
          * (NULL, 0, NULL, NULL) -- no output buffer and no lpBytesReturned --
@@ -1662,7 +1604,7 @@ int main(int argc, char **argv)
         Emit("   here means the stack answered something, which is fine but\n");
         Emit("   is not what we are measuring)\n");
 
-        /* ---- step 2: the echo request, at full size ---- */
+        /* step 2: the echo request, at full size */
         memset(&rq, 0, sizeof(rq));
         rq.Len = (ULONG)BuildEchoRequest(rq.Data, peer, ourIp, rtPayload);
         rq.Id  = 0x52540002ul;
@@ -1779,7 +1721,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* ---------------- the OID trace -------------------------------- */
+    /* the OID trace */
     memset(&oids, 0, sizeof(oids));
     if (DeviceIoControl(h, TS98_IOC_READ_OIDLOG, NULL, 0, &oids, sizeof(oids),
                         &bytes, NULL)) {
@@ -1803,7 +1745,7 @@ int main(int argc, char **argv)
 
     /* capture was already enabled above, before the first stats read. */
 
-    /* ---------------- idle baseline -------------------------------- */
+    /* idle baseline */
     Emit("--- idle baseline: %d s, no injects ---\n", longIdle);
     if (!GetStats2(h, &before)) { CloseHandle(h); return 6; }
     baseSent = (long)before.FramesSent;
@@ -1816,7 +1758,7 @@ int main(int argc, char **argv)
     Emit("      against this\n\n");
     lastSeq = after.TxTotal;
 
-    /* ---------------- the sweep ------------------------------------ */
+    /* the sweep */
     Emit("--- sweep ---\n");
     for (v = 0; v < NVARIANTS; v++) {
         long preSent, postSent, delta;
@@ -1905,7 +1847,7 @@ int main(int argc, char **argv)
         }
     }
 
-    /* ---------------- verdict -------------------------------------- */
+    /* verdict */
     Emit("\n--- gates ---\n");
     if (controlDelta != 1) {
         Emit("GATE 1 FAILED: the ARP control got no reply. The adapter is not\n");
@@ -1961,7 +1903,7 @@ int main(int argc, char **argv)
         Emit("         counter is counting replies and nothing else.\n");
     }
 
-    /* ---------------- the round trip, with ARP resolved --------------- */
+    /* the round trip, with ARP resolved */
     /*
      * Test H's one positive (mode 2) produced an ARP REQUEST, not an echo
      * reply: the stack accepted the echo, decided to answer it, and then had
@@ -2066,7 +2008,7 @@ int main(int argc, char **argv)
         }
     }
 
-    /* ---------------- the instruments again, after the sweep ---------- */
+    /* the instruments again, after the sweep */
     Emit("\n--- final instruments ---\n");
     if (GetStats2(h, &after)) {
         Emit("  FramesSent          %lu\n", after.FramesSent);

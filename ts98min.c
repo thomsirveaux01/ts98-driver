@@ -67,32 +67,12 @@
                           CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, \
                                    METHOD_BUFFERED, FILE_ANY_ACCESS)
 
-/* ==================================================================
- * TEST H — instrumentation and variant injection.
- *
- * Test G proved a frame can cross the boundary: an injected ARP request
- * produced an ARP reply back down SendHandler, 10 in / 10 out. ICMP on the
- * SAME code path still gets sent +0, so the difference is in the BYTES, and
- * counting frames is no longer enough to say which byte.
- *
- * This build adds three instruments and changes no behaviour that Test G
- * depends on:
- *
- *   1. an OID trace — every Query/SetInformation NDIS and the bound protocols
- *      make, recorded. This is the first direct read of whether TCP/IP is
- *      actually talking to us or only ARP is.
- *   2. a transmit ring — the first 64 bytes of frames the OS hands down,
- *      captured in MiniportSend. Turns "sent +N" into "here is the frame".
- *      OFF by default and enabled by IOCTL, because reading a protocol's send
- *      buffer at DISPATCH is the one genuinely new kernel behaviour here: if
- *      it is unsafe the sweep can still run without it.
- *   3. a parameterised frame builder, so one guest run can test a matrix of
- *      frame shapes instead of one shape per reboot.
- *
- * Nothing in the OID answer set, the indication path, or the packet form
- * changed. If ARP stops passing, this build is wrong and every other reading
- * from it is void — the probe asserts that as a gate, not a footnote.
- * ================================================================== */
+/* TEST H — instrumentation and variant injection: an OID trace (is TCP/IP
+ * talking to us or only ARP?), an optional 64-byte transmit capture enabled
+ * by IOCTL (reading a protocol's send buffer at DISPATCH is the one new
+ * kernel behaviour here), and a parameterised frame builder so one guest
+ * run tests a matrix of frame shapes. If the ARP control stops passing,
+ * every other reading from this build is void — the probe gates on that. */
 
 /* The probe refuses to trust a driver whose tag it did not ask for. */
 /* MUST be bumped together with TS98_BUILD_TAG in ts98sweep.c -- the probe
@@ -409,23 +389,18 @@ typedef struct _TS98_RING_DUMP {
 } TS98_RING_DUMP, *PTS98_RING_DUMP;
 
 /*
- * ---------------------------------------------------------------------------
- * PHASE 2: the DELIVERY ring. Same source of frames as the diagnostic ring
- * above, but complete frames, and consumed one at a time by a user process
- * through a cursor the DRIVER owns.
+ * PHASE 2: the DELIVERY ring — complete frames consumed one at a time by a
+ * user process through a driver-owned cursor.
  *
- * Why a second ring instead of widening TS98_TX_SNAP: widening it would change
- * TS98_RING_DUMP's size, and every probe on the guest passes sizeof() of that
- * struct into a buffered IOCTL. A second ring leaves the proven diagnostic path
- * byte-for-byte alone and confines the new behaviour to new code.
+ * A second ring instead of widening TS98_TX_SNAP because widening it would
+ * change TS98_RING_DUMP's size, and every guest probe passes sizeof() of
+ * that struct into a buffered IOCTL; a second ring leaves the proven path
+ * byte-for-byte alone.
  *
- * Why the sizes: TS98_TXQ_FRAME 1536 covers an Ethernet frame with a 1500-byte
- * MTU (14 + 1500 = 1514, rounded up). TS98_TXQ 8 slots is 12 KB of the adapter
- * block -- deliberately small on a 128 MB Windows 98 box, and deliberately
- * shallow enough that falling behind is VISIBLE (TxqDrops) rather than silent.
- * A ring that silently loses frames is the failure mode this project has been
- * bitten by four times.
- * ---------------------------------------------------------------------------
+ * TS98_TXQ_FRAME 1536 covers 14 + 1500 rounded up; 8 slots (12 KB of the
+ * adapter block) is deliberately shallow on a 128 MB box so falling behind
+ * is visible (TxqDrops) — a ring that silently loses frames hides the
+ * failure mode.
  */
 #define TS98_TXQ         8
 #define TS98_TXQ_FRAME   1536
@@ -465,21 +440,15 @@ typedef struct _TS98_FRAME_OUT {
     unsigned char Data[TS98_TXQ_FRAME];
 } TS98_FRAME_OUT, *PTS98_FRAME_OUT;
 
-/* ==================================================================
- * TSH5 -- the raw receive ring: full-frame inbound.
+/*
+ * TSH5 -- the raw receive ring: full-frame inbound, a second ring
+ * deliberately so the heavily-tested 60-byte canned inject/indicate path is
+ * untouched and anything that breaks here breaks only the new path.
  *
- * A SECOND ring, deliberately. The 60-byte canned slots and their whole
- * inject/indicate path are the most-tested thing in this driver and they are
- * what makes the round trip measurable, so they are not touched. Anything
- * that breaks here breaks only the new path.
- *
- * Sizes: TS98_RAW_FRAME 1536 covers 14 + 1500 with room to spare, matching
- * the transmit side's TS98_TXQ_FRAME so both directions carry the same
- * maximum frame. TS98_RAW_MINLEN 60 is the smallest legal Ethernet frame without FCS;
- * anything shorter is a caller bug and is rejected rather than indicated.
- * 8 slots is 12 KB in the adapter block -- shallow on purpose, so a consumer
- * that stops reading shows up as RawBusy instead of silently eating frames.
- * ==================================================================
+ * TS98_RAW_FRAME 1536 matches the transmit side's TS98_TXQ_FRAME; TS98_RAW_MINLEN
+ * 60 is the smallest legal Ethernet frame without FCS (shorter is a caller
+ * bug, rejected not indicated); 8 slots is shallow on purpose so a stalled
+ * consumer shows up as RawBusy instead of silently eating frames.
  */
 #define TS98_RAW_SLOTS   8
 #define TS98_RAW_FRAME   1536
@@ -796,9 +765,7 @@ static NDIS_HANDLE Ts98Wrapper = NULL;
 
 static PTS98_ADAPTER Ts98CurrentAdapter = NULL;
 
-/* ------------------------------------------------------------------ */
-/* checksums — RFC 1071. Pure arithmetic; there is no CRT to call.     */
-/* ------------------------------------------------------------------ */
+/* checksums — RFC 1071. Pure arithmetic; there is no CRT to call. */
 
 static USHORT Ts98Checksum(IN const unsigned char *p, IN UINT len)
 {
@@ -818,9 +785,7 @@ static USHORT Ts98Checksum(IN const unsigned char *p, IN UINT len)
     return (USHORT)(~sum & 0xFFFFul);
 }
 
-/* ------------------------------------------------------------------ */
-/* frame construction                                                   */
-/* ------------------------------------------------------------------ */
+/* frame construction */
 
 /*
  * The FALLBACK station MAC -- not "our" address. i217 (info.c:215ff) documents
@@ -1113,22 +1078,14 @@ static VOID Ts98BuildArpFrame(IN OUT unsigned char *f,
     }
 }
 
-/* ================================================================== */
-/* Test H: the parameterised frame builder                             */
-/*                                                                     */
-/* Modes 0 (ARP request) and 1 (ICMP echo) reproduce the Test G and     */
-/* Test F frames BYTE FOR BYTE, because if the control stops passing    */
-/* nothing else in the run means anything. Everything else is one       */
-/* deliberate difference from mode 1, so a change in outcome names the  */
-/* field that caused it.                                                */
-/*                                                                     */
-/* Every frame is written into a TS98_FRAME_LEN (60-byte) buffer that   */
-/* is zeroed first, so any frame under the Ethernet minimum is padded   */
-/* without extra code. That padding is NOT a suspect: a real NIC pads   */
-/* every small frame this way and IP reads TotalLength, not the buffer  */
-/* length, so "buffer longer than TotalLength" cannot be what killed    */
-/* mode 1 - the ARP control is padded the same way and gets through.    */
-/* ================================================================== */
+/* Test H: the parameterised frame builder. Modes 0 (ARP request) and 1
+ * (ICMP echo) reproduce the proven control frames byte for byte — if the
+ * control stops passing, nothing else in the run means anything; every other
+ * mode is one deliberate difference from mode 1, so a change in outcome
+ * names the field that caused it. Frames are written into a zeroed 60-byte
+ * buffer, so short frames are padded the way real NICs pad them; buffer
+ * padding is not a corruption vector (IP reads TotalLength, and the padded
+ * ARP control gets through). */
 
 static const unsigned char Ts98BcastMac[6] =
     { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
@@ -1389,9 +1346,7 @@ static VOID Ts98BuildFrameV2(IN OUT unsigned char *f,
     /* proto 253: TS98_L4_LEN zero bytes of payload, already zeroed. */
 }
 
-/* ------------------------------------------------------------------ */
-/* upward indication — the entire point of the exercise                */
-/* ------------------------------------------------------------------ */
+/* upward indication — the entire point of the exercise */
 
 /*
  * The receive-indication DPC. THIS is where frames go upward - from DPC
@@ -1494,9 +1449,7 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* link state                                                          */
-/* ------------------------------------------------------------------ */
+/* link state */
 
 /*
  * Test D: no media-connect INDICATION in this build at all.
@@ -1513,9 +1466,7 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
  * Ts98AnnounceMedia and Ts98LinkTimerDpc are deleted with it.
  */
 
-/* ------------------------------------------------------------------ */
-/* Test H instruments: outbound frame capture and the OID trace        */
-/* ------------------------------------------------------------------ */
+/* Test H instruments: outbound frame capture and the OID trace */
 
 /*
  * Copy the front of an outbound frame into the ring.
@@ -1857,9 +1808,7 @@ static VOID Ts98WriteUlong(IN PIRP Irp,
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* the control device — on-demand, non-DPC, and needed anyway later    */
-/* ------------------------------------------------------------------ */
+/* the control device — on-demand, non-DPC, and needed anyway later */
 
 static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                                     IN PIRP Irp)
@@ -2513,9 +2462,7 @@ static VOID Ts98FillDispatchTable(VOID)
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* miniport handlers                                                   */
-/* ------------------------------------------------------------------ */
+/* miniport handlers */
 
 NDIS_STATUS Ts98MiniportInitialize(
     OUT PNDIS_STATUS OpenErrorStatus,
@@ -3286,7 +3233,6 @@ NDIS_STATUS Ts98MiniportSetInformation(
     return NDIS_STATUS_SUCCESS;
 }
 
-/* ------------------------------------------------------------------ */
 
 NDIS_STATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
                               PUNICODE_STRING RegistryPath)
