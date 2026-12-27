@@ -119,7 +119,7 @@
  * So we freed an NDIS-owned pool block and then had NDIS free it again.
  *
  * This is the leading candidate for the Windows protection error at boot that
- * TSH6 produced on `ts98-dev` on 2026-12-11: a corrupted pool free-list faults
+ * TSH6 produced on `the Win98 guest` on 2026-12-11: a corrupted pool free-list faults
  * inside the allocator during init/bind, and a fault there on 9x is a WPE, not
  * a stop screen. It fits the A/B too -- TSH5 has no configuration read, so it
  * has nothing to double-free, and the same TSH5 .sys installed on the same
