@@ -279,7 +279,7 @@ int main(int argc, char **argv)
                             &queued, sizeof(queued), &bytes, NULL)) {
             injected++;
             /*
-             * CORRECTED 2026-12-10. This used to claim the driver returned its
+             * CORRECTED. This used to claim the driver returned its
              * Information value and that the low byte was the flag. It did not
              * and it was not: the driver set Information = 1 without writing an
              * output payload, so METHOD_BUFFERED copied one byte of

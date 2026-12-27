@@ -16,13 +16,13 @@ a license, change visibility, or copy any file from here into another repository
 until the licensing question is settled.
 
 Provenance: every file in this tree was **written by us**. `TS98_9X.inf` was
-rewritten 2026-12-23 in the documented 9x INF format from the Windows 98 DDK
+rewritten in the documented 9x INF format from the Windows 98 DDK
 samples (VPACKET.INF, BULKUSB.INF) and the 98 SE system INFs — no third-party
 INF text remains. The DDK sample code itself is covered by the DDK license's
 sample-code redistribution clause (ship with the app, no MS endorsement,
 copyright notice); see the DDK LICENSE for the exact terms.
 
-## Status (2026-12-10)
+## Status
 
 A working Win98 SE NDIS 5.0 miniport: it binds to TCP/IP, reports media
 connected, and **both directions of the NDIS boundary have been measured working
@@ -38,7 +38,7 @@ Closed, on emulated 98 SE (P II Klamath, no SSE):
 - **Transmit:** a locally originated `ping` reaches `MiniportSend` — 4 ARP
   requests, and after `arp -s` 4 unicast ICMP echo-request frames with the
   correct source MAC. `FramesSent` tracks the capture ring 1:1.
-- **Transmit all the way out to user mode (TSH4, 2026-12-10):** a user process
+- **Transmit all the way out to user mode (TSH4):** a user process
   called `TS98_IOC_READ_FRAME` and received **every** frame the stack sent —
   6 sent, 6 delivered, 0 dropped, 0 out of order, 0 duplicates, 0 truncated —
   ARP requests and unicast ICMP echo requests decoded correctly. Outbound slots
@@ -184,7 +184,7 @@ are kept off GitHub.
 
 `TS98_BUILD_TAG` is defined **twice**: in `ts98min.c` (what the driver reports)
 and in `ts98sweep.c` (what the probe will accept). Nothing makes them agree. On
-2026-12-10 the driver was bumped to TSH4 and the probe was left at TSH3, so the
+The driver was bumped to TSH4 and the probe was left at TSH3, so the
 first pull run against the new driver aborted with *"the loaded driver is not the
 build this probe was written against"* — the driver was correct and the probe was
 wrong. Bump both, in the same edit, every time. The check stays fatal: catching a

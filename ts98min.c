@@ -96,7 +96,7 @@
 
 /* The probe refuses to trust a driver whose tag it did not ask for. */
 /* MUST be bumped together with TS98_BUILD_TAG in ts98sweep.c -- the probe
- * aborts on a mismatch, and on 2026-12-10 a bump made only here caused the
+ * aborts on a mismatch, and a bump made only here once caused the
  * first TSH4 pull run to be thrown away as "INVALID". */
 #define TS98_BUILD_TAG    0x54534838ul      /* 'T' 'S' 'H' '8' */
 /*
@@ -119,7 +119,7 @@
  * So we freed an NDIS-owned pool block and then had NDIS free it again.
  *
  * This is the leading candidate for the Windows protection error at boot that
- * TSH6 produced on `the Win98 guest` on 2026-12-11: a corrupted pool free-list faults
+ * TSH6 produced on the Win98 guest: a corrupted pool free-list faults
  * inside the allocator during init/bind, and a fault there on 9x is a WPE, not
  * a stop screen. It fits the A/B too -- TSH5 has no configuration read, so it
  * has nothing to double-free, and the same TSH5 .sys installed on the same
@@ -1249,7 +1249,7 @@ static VOID Ts98BuildFrameV2(IN OUT unsigned char *f,
 
     /* --- per-mode addressing defaults, then any caller override ---
      *
-     * MEASURED 2026-12-10 (Test H sweep, docs/20 §10.12): an 0x0800 frame
+     * MEASURED (Test H sweep, docs/20 §10.12): an 0x0800 frame
      * whose ETHERNET destination is broadcast is discarded before IP input,
      * while the byte-identical frame addressed to our own unicast station MAC
      * is consumed and answered. Every IP variant except mode 2 was built with
@@ -1449,7 +1449,7 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
      * indication call is identical; the only new thing is
      * NdisAdjustBufferLength.
      *
-     * CORRECTION (2026-12-10, comment-only commit -- the installed TSH5 binary
+     * CORRECTION (comment-only commit -- the installed TSH5 binary
      * was built before this paragraph was fixed and its behaviour is
      * unchanged). An earlier version of this comment said NdisAdjustBufferLength
      * "is a MACRO ... so it costs NO import and the 24-name gate still has to
@@ -1507,7 +1507,7 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
  * entirely in QueryInformation, which answers "connected" from t=0 because
  * MiniportInitialize seeds MediaState.
  *
- * Test C (2026-12-09) proved the media-connect timer DPC was not the missing
+ * Test C proved the media-connect timer DPC was not the missing
  * piece: WITH the indication present the probe still read indicated +10 /
  * sent +0, identical to Test B WITHOUT it. Test C's LinkTimer,
  * Ts98AnnounceMedia and Ts98LinkTimerDpc are deleted with it.
@@ -1977,7 +1977,7 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                  * old dispatcher returned SUCCESS unconditionally, so a pass
                  * could not be told apart from a silent early return.
                  *
-                 * FIX 2026-12-10. This used to set Information = 1 WITHOUT
+                 * FIX. This used to set Information = 1 WITHOUT
                  * writing anything to the output buffer, and that is not a
                  * harmless omission. Under METHOD_BUFFERED the completion
                  * copies min(Information, OutputBufferLength) bytes out of

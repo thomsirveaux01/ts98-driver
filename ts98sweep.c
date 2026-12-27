@@ -149,7 +149,7 @@
  * BUILD TAG -- must equal TS98_BUILD_TAG in ts98min.c, VERBATIM.
  *
  * This constant lives in TWO files and nothing enforces that they agree. On
- * 2026-12-10 the driver was bumped to TSH4 and this one was left at TSH3, so
+ * the driver was bumped to TSH4 and this one was left at TSH3, so
  * the first pull run against the new driver printed "VERDICT: INVALID. The
  * loaded driver is not the build this probe was written against" and aborted
  * -- a false negative caused entirely by the instrument. The log proved it:
@@ -561,7 +561,7 @@ static void QueryOurMac(HANDLE h)
  * Injected first because the stack cannot emit an IPv4 reply to a peer it has
  * no MAC for -- Test I showed an injected ARP reply does populate the cache.
  *
- * THE PADDING IS NOT COSMETIC. Measured 2026-12-10 (RT1.LOG): the unpadded
+ * THE PADDING IS NOT COSMETIC. Measured (RT1.LOG): the unpadded
  * 42-byte frame was refused by the driver with ERROR_INVALID_PARAMETER (87),
  * because INJECT_RAW enforces TS98_RAW_MINLEN 60 -- both on the ioctl input
  * length and on Req->Len. That is the driver being correct: 60 is the smallest
@@ -1936,7 +1936,7 @@ int main(int argc, char **argv)
 
     if (badNegatives > 0) {
         /*
-         * GATE 2 IS A WARNING NOW, NOT AN ABORT. Measured 2026-12-10: this gate
+         * GATE 2 IS A WARNING NOW, NOT AN ABORT. Measured: this gate
          * aborted a run over one control (TTL 0) whose PREMISE was wrong, and it
          * aborted it BEFORE the resolved-ARP round trip -- the only test in that
          * build asking a new question. A validity check that can cancel the

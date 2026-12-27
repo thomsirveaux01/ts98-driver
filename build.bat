@@ -58,7 +58,7 @@ rem ===========================================================================
 rem  Record what we are about to build, and prove it afterwards.
 rem
 rem  A failed UPLOAD plus a successful compile of the PREVIOUS source produces a
-rem  perfectly valid .sys that is silently the old code. Measured 2026-12-09:
+rem  perfectly valid .sys that is silently the old code. Measured:
 rem  the SFTP put failed with "Permission denied", build.bat still printed
 rem  "Built:", and the resulting .sys was byte-identical in size to the
 rem  previous build. Only a byte-count comparison caught it.
