@@ -134,7 +134,7 @@
  * Bump BOTH files, in the same edit, every time the driver's tag changes.
  * The check itself stays fatal: its whole job is to catch a stale .sys.
  */
-#define TS98_BUILD_TAG   0x54534838ul      /* 'T' 'S' 'H' '8' == ts98min.c */
+#define TS98_BUILD_TAG   0x54534839ul      /* 'T' 'S' 'H' '9' == ts98min.c */
 
 #define TS98_MODE_ARP_REQ          0
 #define TS98_MODE_ICMP_ECHO        1
@@ -1081,7 +1081,7 @@ int main(int argc, char **argv)
      * checks: SWP5's rt mode died on a 42-byte ARP frame, and the driver tag
      * was identical in both builds, so the log alone could not say which
      * probe produced it. Say which probe ran, every time. */
-    Emit("probe     SWP10 2026-12-16  (TSH8: raw ARP routed through canned slot; RAWSTATS2)\n");
+    Emit("probe     SWP11             (TSH9: tag for the 32-slot TX-ring driver)\n");
     Emit("device    %s\n", TS98_DEV);
     Emit("our-ip    %u.%u.%u.%u\n", ourIp[0], ourIp[1], ourIp[2], ourIp[3]);
     Emit("foreign   %u.%u.%u.%u  (nobody answers this one)\n",

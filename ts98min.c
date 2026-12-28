@@ -78,7 +78,7 @@
 /* MUST be bumped together with TS98_BUILD_TAG in ts98sweep.c -- the probe
  * aborts on a mismatch, and a bump made only here once caused the
  * first TSH4 pull run to be thrown away as "INVALID". */
-#define TS98_BUILD_TAG    0x54534838ul      /* 'T' 'S' 'H' '8' */
+#define TS98_BUILD_TAG    0x54534839ul      /* 'T' 'S' 'H' '9' */
 /*
  * TSH7 = TSH6 minus ONE call, and that call was a double free.
  *
@@ -397,12 +397,12 @@ typedef struct _TS98_RING_DUMP {
  * that struct into a buffered IOCTL; a second ring leaves the proven path
  * byte-for-byte alone.
  *
- * TS98_TXQ_FRAME 1536 covers 14 + 1500 rounded up; 8 slots (12 KB of the
- * adapter block) is deliberately shallow on a 128 MB box so falling behind
- * is visible (TxqDrops) — a ring that silently loses frames hides the
- * failure mode.
+ * TS98_TXQ_FRAME 1536 covers 14 + 1500 rounded up; 32 slots (~49 KB of the
+ * adapter block) absorbs game-scale bursts — at 8 slots a real AoE session
+ * dropped ~14% of outbound frames (TxqDrops), which stay counted at any
+ * depth, so a full ring is still visible.
  */
-#define TS98_TXQ         8
+#define TS98_TXQ         32
 #define TS98_TXQ_FRAME   1536
 
 typedef struct _TS98_TXQ_SLOT {
