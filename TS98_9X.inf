@@ -18,7 +18,7 @@ Signature       = "$CHICAGO$"
 Class           = Net
 ClassGUID       = {4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider        = %Ts98%
-DriverVer       = 12/23/2026, 1.0.0.1
+DriverVer       = 12/29/2026, 1.0.0.1
 
 [Manufacturer]
 %Ts98%                          = Ts98

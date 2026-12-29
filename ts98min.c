@@ -197,6 +197,13 @@
  */
 #define TS98_IOC_RAWSTATS2 \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81D, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/*
+ * g98#142: lifecycle breadcrumbs. NDIS 5.0 delivers no pause/restart to a
+ * miniport, so the observable OS events are bind, unbind, and reset; the
+ * counters live in a driver global because Halt frees the adapter.
+ */
+#define TS98_IOC_LIFESTATS \
+        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81F, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /*
  * Frame shapes the sweep can ask for. Each is one hypothesis about why an
@@ -507,6 +514,16 @@ typedef struct _TS98_RAW_STATS2 {
     ULONG ArpBusy;
     ULONG RawAdjustedObserved;
 } TS98_RAW_STATS2, *PTS98_RAW_STATS2;
+
+/* g98#142: TS98_IOC_LIFESTATS output. LastEvent: 1=init 2=halt 3=reset. */
+typedef struct _TS98_LIFE_STATS {
+    ULONG InitCount;
+    ULONG HaltCount;
+    ULONG ResetCount;
+    ULONG LastEvent;
+} TS98_LIFE_STATS, *PTS98_LIFE_STATS;
+
+static TS98_LIFE_STATS Ts98Life;
 
 /*
  * TS98_IOC_GET_MAC output: the address plus its provenance.
@@ -2229,6 +2246,18 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
             Irp->IoStatus.Information = sizeof(TS98_RAW_STATS2);
             Irp->IoStatus.Status      = STATUS_SUCCESS;
 
+        } else if (Code == TS98_IOC_LIFESTATS) {
+            ULONG OutLen = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+            PTS98_LIFE_STATS LS = (PTS98_LIFE_STATS)Irp->AssociatedIrp.SystemBuffer;
+
+            if (LS == NULL || OutLen < sizeof(TS98_LIFE_STATS)) {
+                Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            NdisMoveMemory(LS, &Ts98Life, sizeof(TS98_LIFE_STATS));
+            Irp->IoStatus.Information = sizeof(TS98_LIFE_STATS);
+            Irp->IoStatus.Status      = STATUS_SUCCESS;
+
         } else if (Code == TS98_IOC_GET_MAC) {
             ULONG OutLen = Stack->Parameters.DeviceIoControl.OutputBufferLength;
             PTS98_MAC_INFO MI = (PTS98_MAC_INFO)Irp->AssociatedIrp.SystemBuffer;
@@ -2538,6 +2567,8 @@ NDIS_STATUS Ts98MiniportInitialize(
                          NdisInterfaceInternal);
 
     Ts98CurrentAdapter = A;
+    Ts98Life.InitCount++;
+    Ts98Life.LastEvent = 1;
     Ts98FillDispatchTable();
 
     DevName.Buffer        = Ts98DevNameBuf;
@@ -2854,6 +2885,8 @@ VOID Ts98MiniportHalt(IN NDIS_HANDLE MiniportAdapterContext)
     if (Ts98CurrentAdapter == A) {
         Ts98CurrentAdapter = NULL;
     }
+    Ts98Life.HaltCount++;
+    Ts98Life.LastEvent = 2;
     NdisFreeMemory(A, sizeof(*A), 0);
 }
 
@@ -2893,6 +2926,8 @@ NDIS_STATUS Ts98MiniportReset(OUT PBOOLEAN AddressingReset,
                               IN  NDIS_HANDLE MiniportAdapterContext)
 {
     UNREFERENCED_PARAMETER(MiniportAdapterContext);
+    Ts98Life.ResetCount++;
+    Ts98Life.LastEvent = 3;
     if (AddressingReset != NULL) {
         *AddressingReset = FALSE;
     }
