@@ -32,15 +32,12 @@
                           CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, \
                                    METHOD_BUFFERED, FILE_ANY_ACCESS)
 
-/* Instrumentation build: an OID trace (is TCP/IP talking to us or only ARP?),
- * an optional 64-byte transmit capture enabled by IOCTL, and a parameterised
- * frame builder so one guest run tests a matrix of frame shapes. The probe
- * gates every reading on the ARP control passing. */
+/* Diagnostics: an OID trace, an optional 64-byte transmit capture enabled
+ * by IOCTL, and a parameterised frame builder covering a matrix of frame
+ * shapes. */
 
-/* The probe refuses to trust a driver whose tag it did not ask for. */
-/* MUST be bumped together with TS98_BUILD_TAG in ts98sweep.c -- the probe
- * aborts on a mismatch, and a bump made only here once caused the
- * first TSH4 pull run to be thrown away as "INVALID". */
+/* MUST be bumped together with TS98_BUILD_TAG in ts98sweep.c: the probe
+ * refuses a driver whose tag it did not ask for. */
 #define TS98_BUILD_TAG    0x54534839ul      /* 'T' 'S' 'H' '9' */
 /* The NdisReadNetworkAddress buffer is NDIS-owned: NdisCloseConfiguration
  * frees it, so never NdisFreeMemory it -- a double free corrupts the pool
@@ -65,10 +62,10 @@
 #define TS98_IOC_SET_CAPTURE \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x813, METHOD_BUFFERED, FILE_ANY_ACCESS)
 /*
- * PHASE 2 -- the read side of the tunnel. METHOD_BUFFERED, output only:
- * hands out the OLDEST frame not yet delivered (driver-side cursor), one per
- * call, and says so with Seq=0 when there is nothing to hand over, so the
- * caller can poll without an error path. See TS98_FRAME_OUT.
+ * The read side of the tunnel. METHOD_BUFFERED, output only: hands out the
+ * oldest frame not yet delivered (driver-side cursor), one per call, with
+ * Seq=0 meaning "nothing to hand over" so the caller polls without an error
+ * path. See TS98_FRAME_OUT.
  */
 #define TS98_IOC_READ_FRAME \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x815, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -82,41 +79,31 @@
 #define TS98_IOC_READ_FRAME_BATCH \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x821, METHOD_BUFFERED, FILE_ANY_ACCESS)
 /*
- * TSH5 -- the INBOUND direction at real size.
+ * The inbound direction at real size: INJECT_RAW takes a complete Ethernet
+ * frame up to full-MTU size (1536 in our slot) and indicates it the way the
+ * canned 60-byte path does.
  *
- * Everything before this could only inject a CANNED frame: TS98_FRAME_LEN is
- * 60 and every receive slot is that size, so the largest thing that ever went
- * up the stack was an ICMP echo with no payload. A game's inbound packet is
- * ~1400 bytes, so "the receive path works" was only ever proven for frames no
- * real peer sends. INJECT_RAW takes a complete Ethernet frame of the caller's
- * own making, up to a full 1500-byte-MTU frame (1514 on the wire, 1536 in our
- * slot), and indicates it exactly the way the canned path does.
- *
- * RAWSTATS is a separate small IOCTL rather than four more fields on STATS2:
- * STATS2 is exactly full at 80 bytes, and growing it would make an older probe
- * (which passes 80 as its output length into a buffered IOCTL) overflow the
- * I/O manager's buffer in the kernel. New struct, new code, old struct frozen.
+ * RAWSTATS is a separate IOCTL rather than fields added to STATS2: STATS2 is
+ * frozen at 80 bytes and an older caller passes exactly that as a buffered
+ * output length, so growing it would overflow the caller's kernel buffer.
+ * New struct, new code, old struct frozen.
  */
 #define TS98_IOC_INJECT_RAW \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x817, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define TS98_IOC_RAWSTATS \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x819, METHOD_BUFFERED, FILE_ANY_ACCESS)
 /*
- * TSH6 -- "what address do you actually have, and where did it come from".
- * Output only, TS98_MAC_INFO. The client asks at Open and stamps its injected
- * frames with the answer, so the address the stack believes and the address on
- * the wire are one value by construction, not two source files agreeing on a
- * literal.
+ * "What address do you actually have, and where did it come from." Output
+ * only, TS98_MAC_INFO. The client asks at Open and stamps its injected frames
+ * with the answer, so the address the stack believes and the address on the
+ * wire are one value by construction.
  */
 #define TS98_IOC_GET_MAC \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81B, METHOD_BUFFERED, FILE_ANY_ACCESS)
 /*
- * TSH8 -- RAWSTATS2. Same "new struct, new code, old struct frozen" rule as
- * RAWSTATS over STATS2: the RAW_STATS struct is already 24 bytes and an
- * older probe passes exactly that as its output length, so growing it in
- * place would overflow the caller's buffer. RAWSTATS2 carries the six
- * original fields plus the TSH8 ARP-routing counters and the
- * RawAdjustedObserved measurement (see TS98_RAW_STATS2).
+ * RAWSTATS2, same frozen-struct rule: RAW_STATS is 24 bytes and older callers
+ * pass exactly that as output length, so the appended ARP-routing counters
+ * and RawAdjustedObserved live in a new struct (TS98_RAW_STATS2).
  */
 #define TS98_IOC_RAWSTATS2 \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81D, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -129,12 +116,11 @@
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81F, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /*
- * Frame shapes the sweep can ask for. Each is one hypothesis about why an
- * IP-framed frame dies while an ARP frame lives. Modes 0 and 1 reproduce the
- * Test G and Test F frames exactly, so they are the control and the anchor.
+ * Frame shapes the probe can ask for, one deliberate difference at a time.
+ * Modes 0 and 1 reproduce the original control frames exactly.
  */
-#define TS98_MODE_ARP_REQ          0   /* Test G — known good, must answer   */
-#define TS98_MODE_ICMP_ECHO        1   /* Test F — known sent +0             */
+#define TS98_MODE_ARP_REQ          0   /* known good, must answer            */
+#define TS98_MODE_ICMP_ECHO        1   /* broadcast-L2 control: stay silent  */
 #define TS98_MODE_ICMP_UNI_OURMAC  2   /* eth dst unicast to our station MAC */
 #define TS98_MODE_ICMP_SRC_PEER    3   /* eth src = peer, not our own MAC    */
 #define TS98_MODE_ICMP_BADIPCSUM   4   /* NEGATIVE — must stay +0            */
@@ -156,35 +142,21 @@
 #define TS98_IP_HLEN      20
 #define TS98_ICMP_HLEN    8
 /*
- * Test F: 18, not 4. The whole frame is then 60 bytes - the Ethernet
- * minimum without FCS. A 46-byte frame is a RUNT: real hardware drops
- * short frames before the stack ever sees them, so the 9x protocol has no
- * defined behavior for one. The extra payload bytes are zeros; the IP
- * total-length field and both checksums are computed from these constants,
- * so they stay consistent automatically.
+ * 18, not 4: the whole frame is then 60 bytes, the Ethernet minimum without
+ * FCS. Shorter is a runt, which real hardware drops before the stack sees
+ * it. Payload bytes are zeros; length and checksums derive from these
+ * constants, so they stay consistent automatically.
  */
 #define TS98_PAYLOAD_LEN  18
 #define TS98_FRAME_LEN    (TS98_ETH_HLEN + TS98_IP_HLEN + TS98_ICMP_HLEN + \
                            TS98_PAYLOAD_LEN)
 /*
  * Every IP variant carries exactly this many bytes above the IP header, so
- * every IP frame is exactly TS98_FRAME_LEN (60) bytes and the IP TotalLength
- * field (46) equals 60 - 14.
- *
- * WHY THIS IS FORCED AND NOT COSMETIC. The persistent buffer descriptor for
- * each receive slot is 60 bytes long and is indicated at that length for EVERY
- * frame. ARP has no length field, so an ARP frame padded from 42 to 60 is
- * still read correctly - which is exactly why Test G worked. IP has a length
- * field, and a stack that derived the payload length from the BUFFER instead of
- * from TotalLength would compute a different L4 length than we did and then
- * fail the L4 checksum it computed over its own length. ICMP echo happened to
- * be consistent by accident (14+20+8+18 = 60); the first drafts of the
- * proto-253 (42), TCP (54) and UDP (46) variants were NOT, so a silent result
- * from the run's KEY variant would have been unattributable.
- *
- * Making all four IP shapes land on 60 bytes with TotalLength 46 removes the
- * buffer-length-vs-TotalLength ambiguity by construction instead of adding a
- * variant to detect it.
+ * every frame is 60 bytes with TotalLength 46. Each receive slot's persistent
+ * buffer is 60 bytes and is indicated at that length for EVERY frame; a stack
+ * that derived the L4 length from the buffer instead of TotalLength would
+ * mismatch the checksum. Forcing one size removes that ambiguity by
+ * construction.
  */
 #define TS98_L4_LEN       (TS98_ICMP_HLEN + TS98_PAYLOAD_LEN)
 
@@ -220,16 +192,13 @@ typedef struct _TS98_STATS {
 } TS98_STATS, *PTS98_STATS;
 
 /*
- * Test H input. One struct, one IOCTL, every frame shape — a new variant is
- * a new Mode value, not a new code, so the matrix can grow without touching
- * the dispatch table.
+ * The parameterised inject request: a new frame shape is a new Mode value,
+ * not a new IOCTL. All-zero DstMac/SrcMac means "the mode's default", which
+ * keeps the control modes byte-identical to the original frames.
  *
- * DstMac / SrcMac all-zero means "use the mode's default", which keeps the
- * controls byte-identical to the frames Test G and Test F already sent.
- *
- * Layout discipline is the same as TS98_INJECT_REQ: every field ULONG or a
- * byte array padded to a multiple of 4, so the driver (/Zp8) and the probe
- * (default packing) agree on every offset. 40 bytes both sides.
+ * Layout discipline as TS98_INJECT_REQ: every field ULONG or a byte array
+ * padded to a multiple of 4, so the driver (/Zp8) and the probe (default
+ * packing) agree on every offset. 40 bytes both sides.
  */
 typedef struct _TS98_INJECT_REQ2 {
     unsigned char DstAddr[4];
@@ -245,11 +214,10 @@ typedef struct _TS98_INJECT_REQ2 {
 } TS98_INJECT_REQ2, *PTS98_INJECT_REQ2;
 
 /*
- * Test H stats. The whole point is the fields Test G could not report:
- * PacketFilter and FilterSetCount say whether a protocol ever configured us;
- * MediaQueryCount says whether TCP/IP is polling us at all; ReturnPacketCount
- * and PacketPoolFails expose pool exhaustion, which would make injection stop
- * working silently after enough runs.
+ * Diagnostics beyond the frame counts: FilterSetCount/MediaQueryCount say
+ * whether TCP/IP is bound and talking to us; ReturnPacketCount/
+ * PacketPoolFails expose pool exhaustion, which would otherwise stop
+ * injection silently after enough runs.
  */
 typedef struct _TS98_STATS2 {
     ULONG BuildTag;
@@ -268,11 +236,8 @@ typedef struct _TS98_STATS2 {
     ULONG CaptureEnabled;
     ULONG MediaState;
     ULONG TxTotal;             /* monotonic capture counter */
-    /*
-     * TSH4. These four REPLACE Reserved[4] and the struct size does not
-     * change, so a probe built against TSH3 still gets a valid STATS2 -- it
-     * just reads these as Reserved.
-     */
+    /* These four replaced the old Reserved[4] with the struct size unchanged,
+     * so an older STATS2 reader still gets a valid struct. */
     ULONG TxqDepth;            /* slots in the delivery ring (TS98_TXQ) */
     ULONG TxqDelivered;        /* frames handed out by READ_FRAME */
     ULONG TxqDrops;            /* overwritten before delivery -- never 0 by luck */
@@ -298,10 +263,7 @@ typedef struct _TS98_TX_ENTRY {
     ULONG         Seq;                        /* 1-based, never reused */
     ULONG         Len;                        /* contiguous frame BYTES we hold,
                                                * assembled across the buffer
-                                               * chain, capped at TS98_TX_SNAP.
-                                               * Was: first-buffer length only,
-                                               * which read 14 for every frame
-                                               * the stack built. */
+                                               * chain, capped at TS98_TX_SNAP */
     ULONG         Truncated;                  /* 1 if the real frame is longer
                                                * than what we hold, or the chain
                                                * was cut off / self-linked */
@@ -318,19 +280,15 @@ typedef struct _TS98_RING_DUMP {
 } TS98_RING_DUMP, *PTS98_RING_DUMP;
 
 /*
- * PHASE 2: the DELIVERY ring — complete frames consumed one at a time by a
- * user process through a driver-owned cursor.
- *
- * A second ring instead of widening TS98_TX_SNAP because widening it would
- * change TS98_RING_DUMP's size, and every guest probe passes sizeof() of
- * that struct into a buffered IOCTL; a second ring leaves the proven path
- * byte-for-byte alone.
+ * The DELIVERY ring — complete frames consumed one at a time by a user
+ * process through a driver-owned cursor. A second ring instead of widening
+ * TS98_TX_SNAP, because widening that changes TS98_RING_DUMP's size and
+ * older callers pass exactly sizeof() of it into a buffered IOCTL.
  *
  * TS98_TXQ_FRAME 1536 covers 14 + 1500 rounded up; 64 slots (~99 KB of the
  * adapter block) absorbs game-scale bursts — at 8 slots a real AoE session
- * dropped ~14% of outbound frames (TxqDrops), which stay counted at any
- * depth, so a full ring is still visible. g98#143: 32 -> 64 (~99 KB) —
- * measured ~2-3% txqDrops at 32 under load; the cliff moves, not removed.
+ * dropped ~14% of outbound frames, at 32 still ~2-3%. Drops stay counted
+ * at any depth, so a full ring is still visible.
  */
 #define TS98_TXQ         64
 #define TS98_TXQ_FRAME   1536
@@ -349,11 +307,9 @@ typedef struct _TS98_TXQ_SLOT {
 /*
  * TS98_IOC_READ_FRAME output. One frame per call.
  *
- * Seq 0 means "nothing to give you right now" and is a SUCCESS, not an error:
- * the caller sleeps ~10 ms and asks again. The alternative (pending the IRP
- * and completing it from the send path) is the textbook design and needs a
- * cancel routine plus a queue we do not have yet; polling is what we can prove
- * safe today, and it is the thing to replace once the round trip works.
+ * Seq 0 means "nothing to give you right now" and is a SUCCESS, not an
+ * error: the caller sleeps ~10 ms and asks again. Pending-IRP completion
+ * would be the textbook design but needs a cancel routine we do not have.
  */
 typedef struct _TS98_FRAME_OUT {
     ULONG         Seq;                        /* 0 = nothing available */
@@ -371,13 +327,12 @@ typedef struct _TS98_FRAME_OUT {
 } TS98_FRAME_OUT, *PTS98_FRAME_OUT;
 
 /*
- * TSH5 -- the raw receive ring: full-frame inbound, a second ring
- * deliberately so the heavily-tested 60-byte canned inject/indicate path is
- * untouched and anything that breaks here breaks only the new path.
+ * The raw receive ring: full-frame inbound, deliberately separate from the
+ * 60-byte canned path so anything that breaks here breaks only this path.
  *
- * TS98_RAW_FRAME 1536 matches the transmit side's TS98_TXQ_FRAME; TS98_RAW_MINLEN
- * 60 is the smallest legal Ethernet frame without FCS (shorter is a caller
- * bug, rejected not indicated); 8 slots is shallow on purpose so a stalled
+ * TS98_RAW_FRAME 1536 matches the transmit side; TS98_RAW_MINLEN 60 is the
+ * smallest legal Ethernet frame without FCS (shorter is a caller bug,
+ * rejected not indicated); 8 slots is shallow on purpose so a stalled
  * consumer shows up as RawBusy instead of silently eating frames.
  */
 #define TS98_RAW_SLOTS   8
@@ -408,22 +363,17 @@ typedef struct _TS98_RAW_STATS {
 } TS98_RAW_STATS, *PTS98_RAW_STATS;
 
 /*
- * TSH8: RAWSTATS plus the ARP-routing counters and the buffer-length
- * measurement. The first six fields MUST stay in the same order as
- * TS98_RAW_STATS so a reader can copy the old dump code forward; the
- * four appended fields are the new information.
+ * RAWSTATS plus the ARP-routing counters. The first six fields MUST stay in
+ * the same order as TS98_RAW_STATS so older readers still parse.
  *
- * ArpRouted     -- ARP reply (ethertype 0x0806, exactly 60 bytes) queued
- *                  through a CANNED RxSlot instead of the raw ring.
- * ArpRejected   -- ARP-ethertyped frame that was not exactly 60 bytes.
- * ArpBusy       -- every RxSlot was busy at ARP-inject time.
- * RawAdjustedObserved -- what NdisQueryBuffer reported as the buffer length
- *                  right after NdisAdjustBufferLength(R->Buffer, R->Len) in
- *                  the DPC. If NdisAdjustBufferLength is a no-op on 9x this
- *                  stays at the slot's ALLOCATED size (1536) forever, which
- *                  is the measurement behind the raw-ARP hypothesis; if it
- *                  reads back R->Len (60), the adjust works and the raw-ARP
- *                  failure had some other cause.
+ * ArpRouted   -- ARP frame (ethertype 0x0806, exactly 60 bytes) queued
+ *                through a CANNED RxSlot instead of the raw ring.
+ * ArpRejected -- ARP-ethertyped frame that was not exactly 60 bytes.
+ * ArpBusy     -- every RxSlot was busy at ARP-inject time.
+ * RawAdjustedObserved -- the buffer length NdisQueryBuffer reported right
+ *                after NdisAdjustBufferLength in the DPC; a slot-size value
+ *                (1536) would mean the adjust is a no-op on 9x and every
+ *                raw frame indicates at the wrong length.
  */
 typedef struct _TS98_RAW_STATS2 {
     ULONG RawInjected;
@@ -449,13 +399,10 @@ typedef struct _TS98_LIFE_STATS {
 static TS98_LIFE_STATS Ts98Life;
 
 /*
- * TS98_IOC_GET_MAC output: the address plus its provenance.
- *
- * The provenance is the point. "The adapter reports 02-54-39-38-00-01" is
- * worthless on its own, because that is BOTH the configured default AND the
- * never-configured fallback. Source says which; RawLen/Raw/MacStatus say what
- * the configuration read actually returned, so the first guest run tells us
- * whether NdisReadNetworkAddress works on 9x at all.
+ * TS98_IOC_GET_MAC output: the address plus its provenance. The provenance
+ * is the point — the default address is indistinguishable from an
+ * unconfigured fallback without Source/RawLen/Raw/MacStatus saying what the
+ * configuration read actually returned.
  */
 typedef struct _TS98_MAC_INFO {
     unsigned char Mac[6];
@@ -523,13 +470,10 @@ static WCHAR Ts98SymNameBuf[]  = L"\\DosDevices\\Ts98Miniport";
 
 typedef struct _TS98_RX_SLOT {
     unsigned char Frame[TS98_FRAME_LEN];
-    /*
-     * Test E: Buffer is a PERSISTENT descriptor (allocated once in
-     * MiniportInitialize from the adapter's buffer pool) that describes
-     * the Frame bytes above and gets chained into each packet. Packet is
-     * the descriptor for the in-flight injection: valid from queue time
-     * until the protocol returns it through Ts98MiniportReturnPacket.
-     */
+    /* Buffer is a PERSISTENT descriptor (allocated once in
+     * MiniportInitialize) describing the Frame bytes above. Packet is the
+     * in-flight injection's descriptor: valid from queue time until the
+     * protocol returns it through Ts98MiniportReturnPacket. */
     PNDIS_BUFFER  Buffer;
     PNDIS_PACKET  Packet;
     volatile LONG Queued;              /* 0 = free, 1 = waiting for the DPC */
@@ -548,30 +492,14 @@ typedef struct _TS98_ADAPTER {
      * boolean.
      */
     ULONG          MediaState;
-    /*
-     * Test F: the packet filter the bound protocol last set. Stored by
-     * SetInformation, reported by the OID query - the protocol sets this OID
-     * to "enable the miniport driver to indicate receive packets to that
-     * protocol".
-     * Zero until a protocol sets it.
-     */
+    /* The packet filter the bound protocol last set via SetInformation;
+     * zero until a protocol sets it. */
     ULONG          PacketFilter;
-    /*
-     * Test H counters. All diagnostic-only, all written from contexts that
-     * already touch A, so none needs synchronisation beyond what the existing
-     * queue already relies on.
-     *
-     * FilterSetCount  — how many times a protocol SET the packet filter.
-     * MediaQueryCount — how many times anything queried media connect status.
-     *   Together these distinguish "TCP/IP is bound and talking to us" from
-     *   "only ARP bound, TCP/IP never came back" — the question the applet's
-     *   component list can raise but not answer.
-     * ReturnPacketCount / PacketPoolFails — pool health. A 32-descriptor pool
-     *   that never gets returned silently stops injection after 32 frames,
-     *   which would look exactly like "the platform stopped working".
-     * TxRing / TxTotal — captured outbound frames (see TS98_TX_ENTRY).
-     * OidLog / OidTotal — the Query/Set trace (see TS98_OID_ENTRY).
-     */
+    /* Diagnostic counters, all written from contexts that already touch A,
+     * so none needs synchronisation beyond what the queue already relies on:
+     * FilterSetCount/MediaQueryCount distinguish "TCP/IP is talking to us"
+     * from "only ARP bound"; ReturnPacketCount/PacketPoolFails expose pool
+     * health, which otherwise fails silently after 32 unreturned frames. */
     ULONG          FilterSetCount;
     ULONG          MediaQueryCount;
     ULONG          ReturnPacketCount;
@@ -583,17 +511,12 @@ typedef struct _TS98_ADAPTER {
     ULONG          CaptureEnabled;   /* TS98_IOC_SET_CAPTURE; off by default */
     ULONG          TxTotal;
     TS98_TX_ENTRY  TxRing[TS98_TX_RING];
-    /*
-     * PHASE 2 delivery ring (see TS98_TXQ_SLOT). Written at DISPATCH_LEVEL in
-     * the send path, read at PASSIVE_LEVEL by READ_FRAME, synchronised by the
-     * slot's Seq field alone -- no new lock primitive, and therefore no new
-     * thing to get wrong on a machine where NDIS spin locks are no-ops unless
-     * USE_KLOCKS says otherwise.
-     *
-     * TxqDeliver is the NEXT Seq to hand out (starts at 1, because the first
-     * captured frame is Seq 1). TxqDrops counts frames the producer overwrote
-     * before any reader asked for them.
-     */
+    /* Delivery ring (see TS98_TXQ_SLOT): written at DISPATCH_LEVEL in the
+     * send path, read at PASSIVE_LEVEL by READ_FRAME, synchronised by the
+     * slot's Seq field alone -- no lock primitive, and NDIS spin locks are
+     * no-ops on 9x without USE_KLOCKS anyway. TxqDeliver is the NEXT Seq to
+     * hand out (the first captured frame is Seq 1); TxqDrops counts frames
+     * overwritten before any reader asked for them. */
     TS98_TXQ_SLOT  TxQ[TS98_TXQ];
     ULONG          TxqDeliver;
     ULONG          TxqDelivered;
@@ -601,21 +524,16 @@ typedef struct _TS98_ADAPTER {
     ULONG          TxqFails;      /* send accepted for capture but no buffer */
     ULONG          OidTotal;
     TS98_OID_ENTRY OidLog[TS98_OIDLOG];
-    /*
-     * Test D: the receive-indication timer + queue. Its DPC is the ONLY place
-     * frames are indicated upward, from DPC context (see Ts98RecvIndicateDpc).
-     * NdisInitializeTimer/NdisSetTimer/NdisCancelTimer.
-     */
+    /* The receive-indication timer; its DPC is the ONLY place frames are
+     * indicated upward, from DPC context (see Ts98RecvIndicateDpc). */
     NDIS_TIMER     RecvTimer;
-    /*
-     * Test E pools: RecvPacketPool hands out the packet descriptors for
-     * receive indication; BufferPool hands out the descriptors that point
-     * at each slot's Frame bytes. Both sized to the slot count.
-     */
+    /* RecvPacketPool hands out packet descriptors for receive indication;
+     * BufferPool the descriptors pointing at each slot's Frame bytes.
+     * Both sized to the slot count. */
     NDIS_HANDLE    RecvPacketPool;
     NDIS_HANDLE    BufferPool;
     TS98_RX_SLOT   RxSlots[TS98_RX_SLOTS];
-    /* TSH5: the raw full-frame receive ring, its own pools, its own counters */
+    /* the raw full-frame receive ring, its own pools and counters */
     NDIS_HANDLE    RawBufferPool;
     NDIS_HANDLE    RawPacketPool;
     TS98_RAW_SLOT  RawSlots[TS98_RAW_SLOTS];
@@ -625,22 +543,16 @@ typedef struct _TS98_ADAPTER {
     ULONG          RawRejected;
     ULONG          RawLastLen;
     ULONG          RawMaxLen;
-    /* TSH8: ARP-routed-through-canned-slot counters + the adjust measurement */
+    /* ARP-routed-through-canned-slot counters + the adjust measurement */
     ULONG          ArpRouted;
     ULONG          ArpRejected;
     ULONG          ArpBusy;
     ULONG          RawAdjustedObserved;
-    /*
-     * TSH6: the station address this adapter actually uses, and how it got it.
-     *
-     * MacFromConfig answers "did the INF parameter arrive, or did we fall back
-     * to the built-in default?" -- two very different statements that both look
-     * like a plausible MAC. MacRawLen/MacRaw keep what NdisReadNetworkAddress
-     * handed back verbatim (Windows 9x stores the address as the STRING
-     * "02-54-39-38-00-01"; NT stores six bytes; which one reaches a 9x miniport
-     * is measured here rather than assumed) and MacStatus is the NDIS_STATUS it
-     * returned. All three ride out on TS98_IOC_GET_MAC.
-     */
+    /* The station address this adapter actually uses, and how it got it:
+     * MacFromConfig says INF parameter vs built-in default; MacRaw keeps what
+     * NdisReadNetworkAddress returned verbatim (9x stores the address as a
+     * STRING, NT six bytes -- measured here, not assumed); MacStatus is the
+     * NDIS_STATUS. All ride out on TS98_IOC_GET_MAC. */
     unsigned char  StationMac[6];
     ULONG          MacFromConfig;
     ULONG          MacRawLen;
@@ -649,21 +561,16 @@ typedef struct _TS98_ADAPTER {
 } TS98_ADAPTER, *PTS98_ADAPTER;
 
 /*
- * Payload we can accept, in bytes, excluding the Ethernet header.
+ * Payload we can accept, excluding the Ethernet header. 1400, not 1500,
+ * because that is what the tunnel carries (the client hands tsnet
+ * DefaultMTU 1400, ts98 net/ts98tun/dev_windows.go) — advertising 1500
+ * would promise Windows frames the tunnel cannot carry. The two numbers
+ * must agree.
  *
- * 1400, not 1500, because that is what the tunnel can carry: the client hands
- * tsnet DefaultMTU 1400 (ts98 net/ts98tun/dev_windows.go), and a real tailscaled
- * uses ~1280. Advertising 1500 told Windows it could hand us 1500-byte IP packets
- * the tunnel had nowhere to put -- the frame is larger than the tunnel. Nothing
- * was observably lost at 1500 (UDP 64..2000 went through both ways), which is why
- * this is a correctness fix rather than a bug fix; but the two numbers must agree,
- * or the mismatch is a standing surprise for whoever reads this next.
- *
- * What 9x is now told: OID_GEN_MAXIMUM_FRAME_SIZE = 1400, and
- * OID_GEN_MAXIMUM_TOTAL_SIZE = 1414 (1400 + TS98_ETH_HLEN), which is the NDIS
- * meaning of those OIDs -- TOTAL includes the Ethernet header. TS98_TXQ_FRAME and
- * TS98_RAW_FRAME stay at 1536: a buffer bigger than we need is harmless, a small
- * one is not.
+ * OID_GEN_MAXIMUM_FRAME_SIZE = 1400 and OID_GEN_MAXIMUM_TOTAL_SIZE = 1414
+ * (TOTAL includes the Ethernet header, the NDIS meaning). TS98_TXQ_FRAME and
+ * TS98_RAW_FRAME stay at 1536: a bigger buffer is harmless, a smaller one
+ * is not.
  */
 #define TS98_MTU  1400
 
@@ -702,31 +609,21 @@ static USHORT Ts98Checksum(IN const unsigned char *p, IN UINT len)
 /* frame construction */
 
 /*
- * The FALLBACK station MAC -- not "our" address. A station address must not
- * be zero: if it is zero, replies come back addressed to 00:00:00:00:00:00
- * and the RX filter drops them.
- *
- * TSH6 makes the station address PER ADAPTER (TS98_ADAPTER.StationMac), read
- * from the INF's NetworkAddress parameter during MiniportInitialize. Until
- * then every ts98 machine presented this same address, which is two machines
- * on one LAN sharing a MAC -- invisible while each guest is its own L2 island
- * (the client strips and rebuilds L2 per guest), and wrong the moment they are
- * not. `ts98 setup` now writes a per-machine value into the adapter's registry
- * key; this array is what a never-provisioned machine falls back on.
- *
- * Nothing reads this array directly any more. Ts98StationMac() returns the
- * adapter's address when one exists, so the frame builder and the OID answer
- * still can never disagree -- the invariant the original comment asked for.
+ * The FALLBACK station MAC, for a never-provisioned machine. The per-adapter
+ * address (TS98_ADAPTER.StationMac, from the INF's NetworkAddress) is the
+ * real one: a shared fallback MAC would put two machines on one LAN on the
+ * same address. A station address must not be zero either -- replies to
+ * 00:00:00:00:00:00 get dropped by the RX filter. Nothing reads this array
+ * directly; Ts98StationMac() picks adapter-or-fallback so the frame builder
+ * and the OID answer can never disagree.
  */
 static const unsigned char Ts98MacDefault[6] = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x01 };
 
 /*
- * Test G: the MAC of the PEER the injected ARP request claims to come from
- * (10.99.0.2). It MUST differ from the station MAC: an ARP request whose sender
- * hardware address is our own station address says "10.99.0.2 lives at the
- * same MAC as 10.99.0.1", which is not a request the stack can answer sanely.
- * Locally administered (bit 1 of byte 0), unicast (bit 0 clear), same prefix
- * as ours so the two read as one family in any dump.
+ * The MAC of the peer an injected ARP request claims to come from. It MUST
+ * differ from the station MAC: a request whose sender hardware address is
+ * our own says both addresses live at one MAC, which no stack can answer
+ * sanely. Locally administered, unicast, same prefix as ours.
  */
 static const unsigned char Ts98PeerMac[6] = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x02 };
 
@@ -746,23 +643,16 @@ static const unsigned char *Ts98StationMac(VOID)
 /*
  * Accept whatever NdisReadNetworkAddress handed us and produce six bytes.
  *
- * Two forms parse, because only one of them is documented:
+ * Two forms parse: Len == 6 (the NT layout, six raw bytes) and 12..32 hex
+ * digits with optional separators (what Windows 9x keeps — measured, the
+ * registry value is the STRING "02-54-39-38-00-01"; whether the NDI layer
+ * converts before a miniport sees it is what TS98_MAC_INFO reports).
  *
- *   Len == 6                the NT layout: six raw bytes.
- *   12..32 hex digits,      what Windows 9x keeps. Measured on the guest,
- *   separators optional     Class\Net\0005\NetworkAddress is the REG_SZ
- *                           "02-54-39-38-00-01". Whether the NDI
- *                           layer converts that to binary before a miniport
- *                           sees it is precisely what TS98_MAC_INFO exists to
- *                           find out, so both parse and the run says which
- *                           one happened.
+ * Rejected: a multicast address (bit 0 of byte 0 -- a station address cannot
+ * be a group address) and all-zero.
  *
- * Rejected: a multicast address (bit 0 of byte 0 -- a station address cannot be
- * a group address) and all-zero (the warning above).
- *
- * The locally-administered bit is NOT forced on. Our generated addresses carry
- * it already, and forcing it would silently corrupt a real registered address
- * somebody typed into the adapter's Advanced page.
+ * The locally-administered bit is NOT forced on: forcing it would silently
+ * corrupt a real registered address typed into the adapter's Advanced page.
  */
 static BOOLEAN Ts98ParseMac(IN PVOID Addr, IN UINT Len, OUT unsigned char Out[6])
 {
@@ -813,21 +703,16 @@ static BOOLEAN Ts98ParseMac(IN PVOID Addr, IN UINT Len, OUT unsigned char Out[6]
 
 /*
  * Seed the adapter's station address from the INF's NetworkAddress parameter.
+ * The open/read/close trio is the documented, Win98SE-supported path.
  *
- * NdisOpenConfiguration / NdisReadNetworkAddress / NdisCloseConfiguration are
- * the documented trio (ndis.h 5988/6040 in the DDK this builds with), all three
- * are on the Win98SE supported list, and nothing here reaches for an unproven
- * export.
- *
- * THE BUFFER IS NOT OURS. NdisReadNetworkAddress hands back storage NDIS
- * allocated, and NdisCloseConfiguration frees it -- see the TSH7 note at
- * TS98_BUILD_TAG. TSH6 called NdisFreeMemory on it before closing, which is a
- * double free; TSH7 does not. Anything we want out of it has to be copied
- * BEFORE the close, which is what this function does.
+ * THE BUFFER IS NOT OURS: NdisReadNetworkAddress hands back storage NDIS
+ * allocated and NdisCloseConfiguration frees it (contract and links at
+ * TS98_BUILD_TAG). Freeing it ourselves is a double free that corrupts the
+ * pool free-list and faults at boot on 9x. Everything we keep is copied
+ * BEFORE the close.
  *
  * Every failure path leaves the default in place and the reason recorded: a
- * machine with a malformed MAC should still come up and say so, which beats a
- * driver that refuses to load and says nothing.
+ * machine with a malformed MAC should still come up and say so.
  */
 static VOID Ts98ReadStationMac(IN PTS98_ADAPTER A,
                                IN NDIS_HANDLE WrapperConfigurationContext)
@@ -860,30 +745,17 @@ static VOID Ts98ReadStationMac(IN PTS98_ADAPTER A,
             A->MacFromConfig = 1;
         }
     }
-    /*
-     * NO NdisFreeMemory(Addr) HERE -- deliberately, and it is the whole of
-     * TSH7. NDIS owns that buffer and releases it in the NdisCloseConfiguration
-     * below; freeing it first is the double free that is the leading candidate
-     * for TSH6's Windows protection error at boot (the two MS Learn pages that
-     * state the contract are cited at TS98_BUILD_TAG). Addr must not be touched
-     * after the close either -- it is invalid the moment NDIS frees it.
-     * Everything we keep was copied into A->MacRaw and A->StationMac above.
-     */
+    /* No NdisFreeMemory(Addr) here -- deliberately. NDIS owns the buffer and
+     * frees it in the close below; freeing early is the boot-time double free
+     * described at TS98_BUILD_TAG, and Addr is invalid after the close. */
     NdisCloseConfiguration(Cfg);
 }
 
 /*
- * Build one ICMP echo request aimed at Req->DstAddr into the caller's buffer.
- *
- * The previous version was a HARDCODED frame with a ZERO IP checksum and a
- * ZERO ICMP checksum, addressed to the multicast 224.0.0.1. Both checksums
- * were wrong, so any stack that validated them would have dropped the frame
- * without a word — which is indistinguishable from "indication does not work
- * on 9x". That false negative is exactly what this test exists to avoid, so
- * the checksums are now real and the destination is chosen by the caller.
- *
- * Ethernet destination stays broadcast: there is no peer to address, and the
- * IP layer decides whether to accept the frame, not the MAC.
+ * Build one ICMP echo request aimed at Req->DstAddr. Both checksums must be
+ * real: a frame that fails validation is dropped silently, which is
+ * indistinguishable from "indication does not work". Ethernet destination
+ * stays broadcast — the IP layer decides whether to accept, not the MAC.
  */
 static VOID Ts98BuildFrame(IN OUT unsigned char *f,
                            IN const TS98_INJECT_REQ *Req)
@@ -928,8 +800,7 @@ static VOID Ts98BuildFrame(IN OUT unsigned char *f,
     f[40] = 0x00; f[41] = 0x01;                       /* sequence 1 */
     f[42] = 't'; f[43] = 's'; f[44] = '9'; f[45] = '8';
 
-    /* Test F: pad the payload with zeros out to the 60-byte Ethernet
-     * minimum so the frame is never a runt (see TS98_PAYLOAD_LEN). */
+    /* pad to the 60-byte Ethernet minimum so the frame is never a runt */
     {
         ULONG k;
         for (k = 46; k < TS98_FRAME_LEN; k++) {
@@ -943,19 +814,11 @@ static VOID Ts98BuildFrame(IN OUT unsigned char *f,
 }
 
 /*
- * Test G: an ARP request - "who-has <DstAddr> tell <SrcAddr>".
- *
- * No checksum: ARP has none. Layout is the 28-byte ARP packet straight onto
- * the wire (RFC 826), big-endian fields written byte by byte for the same
- * reason the IP header is: no host-to-network calls, no endianness guess.
- *
- * Ethernet destination is broadcast, which is what a real ARP request does,
- * and it also keeps the frame inside the broadcast packet type that a bound
- * protocol accepts by default - we are testing the boundary, not the filter.
- *
- * Total is 14 + 28 = 42 bytes, padded with zeros out to the 60-byte Ethernet
- * minimum like every other frame here. Padding past the ARP payload is
- * ignored by the receiver; ARP's own hlen/plen describe the real length.
+ * An ARP request — "who-has <DstAddr> tell <SrcAddr>" (RFC 826), big-endian
+ * fields written byte by byte so there is no endianness guess. Ethernet
+ * destination is broadcast: what a real request does, and the packet type a
+ * bound protocol accepts by default. 42 bytes padded to the 60-byte Ethernet
+ * minimum; ARP's own hlen/plen describe the real length.
  */
 static VOID Ts98BuildArpFrame(IN OUT unsigned char *f,
                               IN const TS98_INJECT_REQ *Req)
@@ -992,14 +855,12 @@ static VOID Ts98BuildArpFrame(IN OUT unsigned char *f,
     }
 }
 
-/* Test H: the parameterised frame builder. Modes 0 (ARP request) and 1
- * (ICMP echo) reproduce the proven control frames byte for byte — if the
- * control stops passing, nothing else in the run means anything; every other
- * mode is one deliberate difference from mode 1, so a change in outcome
- * names the field that caused it. Frames are written into a zeroed 60-byte
- * buffer, so short frames are padded the way real NICs pad them; buffer
- * padding is not a corruption vector (IP reads TotalLength, and the padded
- * ARP control gets through). */
+/* The parameterised frame builder: modes 0 and 1 reproduce the proven
+ * control frames byte for byte (if a control stops passing, nothing else in
+ * a run means anything); every other mode is one deliberate difference from
+ * mode 1, so a changed outcome names the field that caused it. Frames land
+ * in a zeroed 60-byte buffer — padding is not a corruption vector because IP
+ * reads TotalLength. */
 
 static const unsigned char Ts98BcastMac[6] =
     { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
@@ -1120,29 +981,21 @@ static VOID Ts98BuildFrameV2(IN OUT unsigned char *f,
 
     /* --- per-mode addressing defaults, then any caller override ---
      *
-     * MEASURED (Test H sweep): an 0x0800 frame
-     * whose ETHERNET destination is broadcast is discarded before IP input,
-     * while the byte-identical frame addressed to our own unicast station MAC
-     * is consumed and answered. Every IP variant except mode 2 was built with
-     * a broadcast L2 destination, so mode 2 was the only one that ever reached
-     * IP input -- which is why six "IP" variants all read sent +0 and why Test
-     * F's frame never got a reply. That is correct stack behaviour, not a
-     * Windows bug: a directed unicast IP destination must not arrive as an L2
-     * broadcast, and a real tunnel never delivers one (the peer sends to our
-     * MAC). Unicast-to-our-MAC is therefore the DEFAULT for IP modes now.
-     *
-     * One mode deliberately keeps the broadcast L2 destination as a control:
-     *   mode 1 TS98_MODE_ICMP_ECHO -- the historical Test F anchor, and now a
-     *   named negative control: it must stay silent.
-     * mode 3 keeps unicast dst so it varies ONLY the source MAC and stays a
-     * single-variable diff against mode 2.
+     * MEASURED: an 0x0800 frame whose ETHERNET destination is broadcast is
+     * discarded before IP input; the byte-identical frame addressed to our
+     * own unicast station MAC is consumed and answered. That is correct
+     * stack behaviour, and a real tunnel never delivers a directed unicast
+     * as L2 broadcast, so unicast-to-our-MAC is the default for IP modes.
+     * Mode 1 deliberately keeps the broadcast destination as a negative
+     * control (it must stay silent); mode 3 keeps unicast dst so it varies
+     * only the source MAC.
      */
     Ts98PutMac(dm, Ts98BcastMac);
-    Ts98PutMac(sm, Ts98PeerMac);          /* ARP: the peer's MAC, as Test G */
+    Ts98PutMac(sm, Ts98PeerMac);          /* ARP: the peer's MAC */
     if (mode != TS98_MODE_ARP_REQ &&
         mode != TS98_MODE_ARP_REQ_FOREIGN &&
         mode != TS98_MODE_ARP_REPLY) {
-        Ts98PutMac(sm, Ts98StationMac()); /* IP: our own station MAC, as Test F */
+        Ts98PutMac(sm, Ts98StationMac()); /* IP: our own station MAC */
         if (mode != TS98_MODE_ICMP_ECHO) {
             Ts98PutMac(dm, Ts98StationMac()); /* unicast: see the note above */
         }
@@ -1263,16 +1116,13 @@ static VOID Ts98BuildFrameV2(IN OUT unsigned char *f,
 /* upward indication — the entire point of the exercise */
 
 /*
- * The receive-indication DPC. THIS is where frames go upward - from DPC
- * context, drained off the queue the inject path filled. For a virtual
- * miniport with no hardware interrupt, NDIS does not raise a DPC for you, so
- * you fire your own timer and indicate from it.
- *
- * Test E: the indication itself is now the PACKET form -
- * NdisMIndicateReceivePacket on a real pooled NDIS_PACKET with a chained
- * buffer - instead of Test D's raw-buffer NdisMEthIndicateReceive, which
- * returned cleanly from DPC context (indicated +10) but never reached the
- * bound protocol (sent +0).
+ * The receive-indication DPC. THIS is where frames go upward, from DPC
+ * context, drained off the queue the inject path filled: a virtual miniport
+ * has no hardware interrupt, so NDIS raises no DPC for you and you fire
+ * your own timer. Indication is the PACKET form
+ * (NdisMIndicateReceivePacket on a pooled NDIS_PACKET with a chained
+ * buffer) — the raw-buffer NdisMEthIndicateReceive form returned cleanly
+ * but never reached the bound protocol on 9x.
  */
 static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
                                       IN PVOID FunctionContext,
@@ -1294,15 +1144,11 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
         TS98_RX_SLOT *S = &A->RxSlots[i];
 
         if (S->Queued) {
-            /*
-             * Test E: the packet form. NdisMIndicateReceivePacket is NOT an
-             * NDIS export either - ndis.h:10856 is a macro calling
-             * (*((PNDIS_MINIPORT_BLOCK)(_H))->PacketIndicateHandler), so the
-             * import table stays clean but /Zp8 must hold.
-             *
-             * We do NOT free the packet here: the protocol owns it from this
-             * call until it comes back through Ts98MiniportReturnPacket.
-             */
+            /* NdisMIndicateReceivePacket is a macro, not an NDIS export
+             * (ndis.h:10856 calls PacketIndicateHandler through the block),
+             * so the import table stays clean but /Zp8 must hold. We do NOT
+             * free the packet here: the protocol owns it until it comes back
+             * through Ts98MiniportReturnPacket. */
             NdisMIndicateReceivePacket(A->AdapterHandle,
                                        &S->Packet,
                                        1);
@@ -1312,23 +1158,13 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
         }
     }
 
-    /*
-     * TSH5: drain the raw ring after the canned one, from the SAME DPC. The
-     * indication call is identical; the only new thing is
-     * NdisAdjustBufferLength.
+    /* Drain the raw ring after the canned one, from the SAME DPC.
      *
-     * CORRECTION (comment-only commit -- the installed TSH5 binary
-     * was built before this paragraph was fixed and its behaviour is
-     * unchanged). An earlier version of this comment said NdisAdjustBufferLength
-     * "is a MACRO ... so it costs NO import and the 24-name gate still has to
-     * pass unchanged". That was read off the WRONG BRANCH of ndis.h:6610-6630.
-     * Under our flag set (`#if BINARY_COMPATIBLE`) it is a PROTOTYPE, i.e. a
-     * real import; the `->ByteCount` / `->Length` macro forms live on the
-     * `#else` / NDIS_NT side. TSH5 therefore imports 25 names, not 24, and the
-     * extra one is `ndis.sys!NdisAdjustBufferLength`. Confirmed on 98 SE: TSH5
-     * loads and reports its build tag (RT1.LOG, tag 54534835 OK), and a
-     * proven-loading 9x miniport imports the same symbol. The gate for TSH5
-     * onward is 25. Do not "restore" 24.
+     * NdisAdjustBufferLength is a PROTOTYPE (a real import) under our
+     * `#if BINARY_COMPATIBLE` flag set — the macro spellings live on the
+     * NDIS_NT side of ndis.h:6610-6630 — so the driver imports 25 ndis
+     * names, not 24. Verified loading on 98 SE; the import gate from here
+     * on is 25. Do not "restore" 24.
      *
      * Adjust immediately before indicating, every time: the buffer is
      * persistent and shared by the slot, so its length is a per-indication
@@ -1339,13 +1175,10 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
 
         if (R->Queued) {
             NdisAdjustBufferLength(R->Buffer, R->Len);
-            /*
-             * TSH8 measurement: what length does the buffer actually report
-             * AFTER the adjust? NdisQueryBuffer is already imported (the
-             * capture path uses it), so this costs no new import. The value
-             * rides out on RAWSTATS2.RawAdjustedObserved. Recorded on every
-             * raw indication, so the last one before a read is the answer.
-             */
+            /* Record the length the buffer reports AFTER the adjust (every
+             * raw indication, so the last one before a read is the answer);
+             * it rides out on RAWSTATS2.RawAdjustedObserved. NdisQueryBuffer
+             * is already imported, so this costs no new import. */
             {
                 PVOID qVa  = NULL;
                 UINT  qLen = 0;
@@ -1365,38 +1198,26 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
 /* link state */
 
 /*
- * Test D: no media-connect INDICATION in this build at all.
- *
- * This build never calls NdisMIndicateStatus - it only answers the
- * OID_GEN_MEDIA_CONNECT_STATUS QUERY. Link state lives
- * entirely in QueryInformation, which answers "connected" from t=0 because
- * MiniportInitialize seeds MediaState.
- *
- * Test C proved the media-connect timer DPC was not the missing
- * piece: WITH the indication present the probe still read indicated +10 /
- * sent +0, identical to Test B WITHOUT it. Test C's LinkTimer,
- * Ts98AnnounceMedia and Ts98LinkTimerDpc are deleted with it.
+ * No media-connect INDICATION in this build: NdisMIndicateStatus is never
+ * called; link state lives entirely in the OID_GEN_MEDIA_CONNECT_STATUS
+ * query, which answers "connected" from t=0 because MiniportInitialize
+ * seeds MediaState.
  */
 
-/* Test H instruments: outbound frame capture and the OID trace */
+/* Outbound frame capture and the OID trace */
 
 /*
- * Copy the front of an outbound frame into the ring.
+ * Copy the front of an outbound frame into the capture ring.
  *
- * Called from MiniportSend, so at DISPATCH_LEVEL, on a buffer the protocol
- * owns. That is why this is behind CaptureEnabled and off by default: it is
- * the only genuinely new kernel behaviour in this build, and a run that does
- * not want to take the risk of it can leave it off and still get every
- * variant result from the counters.
+ * Called from MiniportSend, so at DISPATCH_LEVEL, on a protocol-owned
+ * buffer — which is why it is behind CaptureEnabled and off by default.
+ * No allocation, no paging call, no write outside our own adapter block;
+ * the copy is byte-at-a-time and capped, so a misreported buffer length
+ * cannot run past the entry.
  *
- * No allocation, no paging call, no write outside our own adapter block. The
- * copy is byte-at-a-time and capped, so a misreported buffer length cannot
- * run past the entry.
- *
- * It walks the packet's WHOLE buffer chain, not just the first buffer. That is
- * the defect-5 fix: a frame the stack builds keeps its IP
- * header and payload in a second MDL, so a first-buffer-only capture could
- * never show an ICMP type no matter what the stack actually sent.
+ * It walks the packet's WHOLE buffer chain, not just the first buffer: a
+ * frame the stack builds keeps its IP header and payload in a second MDL,
+ * so a first-buffer-only capture never shows the payload.
  */
 static VOID Ts98CaptureSend(IN PTS98_ADAPTER A, IN PNDIS_PACKET Packet)
 {
@@ -1417,33 +1238,20 @@ static VOID Ts98CaptureSend(IN PTS98_ADAPTER A, IN PNDIS_PACKET Packet)
     }
 
     /*
-     * HOW TO READ A PACKET'S FIRST BUFFER ON 9x — and why not the obvious way.
-     *
-     * The obvious call is NdisGetFirstBufferFromPacket(). In THIS DDK it is a
-     * real function inside the BINARY_COMPATIBLE branch (ndis.h:6329; the macro
-     * spelling is on the far side of the #else at 6355), so calling it puts a
-     * NEW import in the .sys. Proven-loading Win9x NDIS 5 drivers never call it.
-     * An NDIS export that 98's NDIS does not provide does not fail politely:
-     * the driver simply will not load (VxDLDR "can't find export").
-     * Trading one diagnostic ring for a driver that will not load is a bad trade.
-     *
-     * So use the two calls that ARE proven on 9x:
-     *   NdisQueryPacket  — in this DDK a MACRO (ndis.h:6548) that reads
-     *                      Packet->Private.Head; it adds no import.
-     *   NdisQueryBuffer  — a genuine NDIS import, present on 9x.
-     * Passing NULL for the three count outputs keeps the macro off its chain
-     * walk (it only walks when a count or the total length is asked for), so
-     * this adds exactly one import to the binary: NdisQueryBuffer.
+     * Reading a packet's first buffer without adding imports:
+     * NdisGetFirstBufferFromPacket is a real function under this DDK's
+     * BINARY_COMPATIBLE branch (ndis.h:6329) and proven-loading Win9x
+     * miniports never import it — an NDIS export 98 lacks makes the driver
+     * refuse to load. NdisQueryPacket IS a macro here (ndis.h:6548, reads
+     * Packet->Private.Head); NdisQueryBuffer is a genuine 9x import. NULL
+     * count outputs keep the macro off its own chain walk.
      */
     Buf  = NULL;
     Next = NULL;
     NdisQueryPacket(Packet, NULL, NULL, &Buf, NULL);
     if (Buf == NULL) {
-        /*
-         * Never hand NdisQueryBuffer a NULL descriptor: that is a kernel
-         * dereference of NULL, which is the class of bug behind every "Windows
-         * protection error" this project has eaten.
-         */
+        /* Never hand NdisQueryBuffer a NULL descriptor: kernel NULL
+         * dereference — the class of bug behind 9x protection errors. */
         A->SendCaptureMisses++;
         return;
     }
@@ -1456,30 +1264,16 @@ static VOID Ts98CaptureSend(IN PTS98_ADAPTER A, IN PNDIS_PACKET Packet)
     E->Reserved  = 0;
 
     /*
-     * WALK THE BUFFER CHAIN -- the defect-5 fix.
+     * Walk the whole chain: a frame the STACK builds arrives as an MDL chain
+     * (14 bytes of Ethernet header in buffer one, IP header and payload in
+     * the next), so reading only the first buffer misses the payload.
      *
-     * Test I proved a frame the STACK builds arrives as an MDL chain: 14 bytes
-     * of Ethernet header in buffer one, the IP header and ICMP payload in the
-     * next. Reading only buffer one reported Len=14 for every stack-built
-     * frame, and the sweep's classifier needs 35 bytes, so the ICMP echo-reply
-     * counter could never fire whatever the frame contained.
-     *
-     * Why this adds NO import, which is the only reason it is safe here:
-     *   NdisGetNextBuffer is an UNCONDITIONAL macro in this DDK, defined once
-     *   outside any #if BINARY_COMPATIBLE --
-     *     #define NdisGetNextBuffer(C,N) { *(N) = (C)->Next; }   ndis.h:6610
-     *   so it compiles to a pointer read. (Contrast NdisGetFirstBufferFromPacket,
-     *   which IS a function on the BINARY_COMPATIBLE side at ndis.h:6329 and put
-     *   a new import in the binary -- the 10.11 lesson.) NDIS_BUFFER is MDL
-     *   (typedef MDL NDIS_BUFFER, *PNDIS_BUFFER, ndis.h:4856), so ->Next is the
-     *   list link, and the DDK's own NdisGetFirstBufferFromPacket macro walks
-     *   _pBuf->Next exactly this way.
-     *
-     * NdisQueryBuffer maps each MDL we hand it -- its NT-side macro body is
-     * MmGetSystemAddressForMdl + MmGetMdlByteCount (ndis.h:6359) -- so calling
-     * it per buffer is the intended usage. We already called it once in this
-     * same path, so this is N calls of a call we already make, not a new class
-     * of risk at DISPATCH_LEVEL.
+     * NdisGetNextBuffer is an UNCONDITIONAL macro in this DDK (ndis.h:6610,
+     * a plain pointer read) so the walk adds no import — unlike
+     * NdisGetFirstBufferFromPacket, a function on the BINARY_COMPATIBLE side
+     * (ndis.h:6329) that must not be imported. NdisQueryBuffer maps each MDL
+     * (MmGetSystemAddressForMdl + MmGetMdlByteCount, ndis.h:6359), so
+     * per-buffer calls are the intended usage.
      */
     n        = 0;
     total    = 0;
@@ -1543,20 +1337,18 @@ static VOID Ts98CaptureSend(IN PTS98_ADAPTER A, IN PNDIS_PACKET Packet)
     A->SendCaptureCount++;
 }
 
-/* Copy the SAME frame, in full, into the delivery ring for a user process to
- * read. A SECOND walk of the buffer chain rather than a merge into the first:
- * an off-by-one at DISPATCH_LEVEL is a machine that does not boot, so the new
- * risk stays inside the new function copying proven code; the chain is two MDLs
- * for a stack-built frame, so the extra walk costs nothing measurable.
+/* Copy the frame into the delivery ring for a user process to read. A
+ * second walk of the buffer chain rather than a merge into the capture walk:
+ * an off-by-one at DISPATCH_LEVEL is a machine that does not boot, so the
+ * extra risk stays inside the new function.
  *
  * No lock: single producer (this function, DISPATCH), single consumer
  * (READ_FRAME, PASSIVE), and the slot's Seq field is the whole protocol --
  *   producer: Seq = 0; fill Len/Data; Seq = this frame's seq   (publish LAST)
  *   consumer: read Seq; copy; re-read Seq; if it moved, throw the copy away.
- * A slot caught mid-write reads Seq 0 ("nothing yet"); on x86 with one
- * producer there is no store-reordering hazard, and the re-check catches the
- * producer wrapping and overwriting mid-copy. NdisAcquireSpinLock would need
- * USE_KLOCKS exactly right and add a primitive this driver has never used. */
+ * A slot caught mid-write reads Seq 0; on x86 with one producer there is no
+ * store-reordering hazard. NdisAcquireSpinLock would need USE_KLOCKS exactly
+ * right and add a primitive this driver has never used. */
 static VOID Ts98QueueSend(IN PTS98_ADAPTER A,
                           IN PNDIS_PACKET Packet,
                           IN ULONG        Seq)
@@ -1672,16 +1464,15 @@ static VOID Ts98TraceOid(IN PTS98_ADAPTER A,
 }
 
 /*
- * Write a ULONG result back to a METHOD_BUFFERED caller, and set
+ * Write a ULONG result to a METHOD_BUFFERED caller and set
  * IoStatus.Information to the number of bytes ACTUALLY written.
  *
- * This exists because the inject path used to set Information = 1 without
- * writing anything, and under METHOD_BUFFERED that makes the I/O manager copy
- * one byte of SystemBuffer to the caller - SystemBuffer being the buffer that
- * still contains the caller's own INPUT when the input is larger than the
- * output. The caller read back a byte of its own request and called it a
- * success flag. Measured, not theorised: Test G's `queued=100` is ten copies
- * of 10.99.0.1's first byte.
+ * Setting Information without writing is a trap: under METHOD_BUFFERED the
+ * completion copies min(Information, OutputBufferLength) bytes out of
+ * SystemBuffer, which still holds the caller's own INPUT when input exceeds
+ * output — the caller reads back a byte of its own request and calls it a
+ * success flag (measured: a run's "queued" values were ten copies of one IP
+ * octet).
  *
  * If the caller offered no room, report 0 bytes and write nothing.
  */
@@ -1810,14 +1601,12 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                 PTS98_ADAPTER A = Ts98CurrentAdapter;
                 ULONG i;
                 BOOLEAN queued = FALSE;
-                /* Test G: which frame the caller asked for. */
                 BOOLEAN isArp  = (Code == TS98_IOC_INJECT_ARP);
 
                 /*
-                 * Test D: queue the frame; the DPC indicates it. Indicating
-                 * directly from here - what every build before Test D did -
-                 * returns cleanly but never reaches the bound protocol on 9x
-                 * (indicated +10 / sent +0).
+                 * Queue the frame; the DPC indicates it. Indicating directly
+                 * from here returns cleanly but never reaches the bound
+                 * protocol on 9x (measured).
                  *
                  * First free slot only: a full queue means the DPC has not
                  * drained, and dropping the newest frame is safer than
@@ -1836,12 +1625,11 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                         }
 
                         /*
-                         * Test E: build a real packet. Fresh descriptor from
-                         * the pool; OOB header stamped (the sample sets both:
-                         * NDIS_SET_PACKET_STATUS sendrcv.c:393,
-                         * NDIS_SET_PACKET_HEADER_SIZE init.c:126); frame built
-                         * into the slot's persistent bytes; that slot's
-                         * persistent buffer chained in front.
+                         * Build the packet: fresh descriptor from the pool;
+                         * OOB header stamped (NDIS_SET_PACKET_STATUS
+                         * sendrcv.c:393, NDIS_SET_PACKET_HEADER_SIZE
+                         * init.c:126); frame built into the slot's persistent
+                         * bytes; that slot's persistent buffer chained front.
                          */
                         NdisAllocatePacket(&PktStatus, &Pkt,
                                            A->RecvPacketPool);
@@ -1877,24 +1665,10 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                     }
                 }
 
-                /*
-                 * Report whether the frame was QUEUED, not merely accepted: the
-                 * old dispatcher returned SUCCESS unconditionally, so a pass
-                 * could not be told apart from a silent early return.
-                 *
-                 * FIX. This used to set Information = 1 WITHOUT
-                 * writing anything to the output buffer, and that is not a
-                 * harmless omission. Under METHOD_BUFFERED the completion
-                 * copies min(Information, OutputBufferLength) bytes out of
-                 * SystemBuffer - and SystemBuffer still holds the CALLER'S
-                 * INPUT, because input (40 B) is larger than output (4 B) so
-                 * they share one buffer and we never overwrote it. The caller
-                 * therefore got back our request's first byte, not a flag.
-                 * That is exactly what the Test G log shows: 10 injects of a
-                 * frame addressed to 10.99.0.1 summed to queued=100, i.e. ten
-                 * copies of the byte 10. The correct contract is to write the
-                 * value and set Information to the number of bytes written.
-                 */
+                /* Report QUEUED, not merely accepted -- a pass must not be
+                 * confusable with a silent early return (see Ts98WriteUlong
+                 * for why Information must equal the bytes actually
+                 * written). */
                 Ts98WriteUlong(Irp, Stack, queued ? 1ul : 0ul);
             }
             Irp->IoStatus.Status = STATUS_SUCCESS;
@@ -1941,16 +1715,15 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                     }
                     /*
                      * Reuse the slot's own descriptor, allocated once in
-                     * MiniportInitialize -- see the note there for why a fresh
-                     * NdisAllocatePacket per frame drained the pool.
+                     * MiniportInitialize — a fresh NdisAllocatePacket per
+                     * frame drains the pool, because 9x protocols never
+                     * return them.
                      *
                      * Reinitialising a descriptor a protocol might still hold
                      * is normally wrong. It is safe HERE because indication on
-                     * 9x is synchronous: the stack's reply to an injected frame
-                     * is already in the TX ring inside the same 1.5 s window the
-                     * sweep waits, and ReturnPacketCount=0 shows no protocol
-                     * takes long-lived ownership. A production driver would
-                     * recycle on ReturnPacketHandler instead of here.
+                     * 9x is synchronous and measured ReturnPacketCount=0 shows
+                     * no protocol takes long-lived ownership. A production
+                     * driver would recycle on ReturnPacketHandler instead.
                      */
                     Pkt = S->Packet;
                     if (Pkt == NULL) {
@@ -2008,26 +1781,15 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                 break;
             }
             /*
-             * TSH8: ARP takes the CANNED path, not the raw ring.
-             *
-             * Hypothesis: raw-injected frames are
-             * indicated at the buffer's ALLOCATED length when
-             * NdisAdjustBufferLength is a no-op on 9x -- every raw frame
-             * arrives as a 1536-byte indication. IP input tolerates that
-             * (it trusts the IP total-length field); ARP input is
-             * length-strict and drops. The canned mode-12 path works
-             * precisely because RxSlot buffers are allocated at exactly
-             * TS98_FRAME_LEN (60). L2 destination (broadcast vs unicast)
-             * was already ruled out as a variable by SWP9.
-             *
-             * Rather than gamble on the hypothesis, ARP ethertyped frames
-             * are routed through the proven canned queue regardless: the
-             * frame must be exactly 60 bytes (an ARP-over-Ethernet frame is
-             * 42 bytes of content padded to the 60-byte minimum), gets
-             * copied into a free RxSlot, and is indicated through the
-             * 60-byte-allocated persistent buffer. Non-ARP frames keep the
-             * raw ring untouched. RawAdjustedObserved on RAWSTATS2 measures
-             * whether the underlying hypothesis was true either way.
+             * ARP ethertyped frames take the CANNED path, not the raw ring:
+             * if NdisAdjustBufferLength is ever a no-op, raw frames indicate
+             * at the buffer's ALLOCATED length, and IP input tolerates that
+             * (it trusts TotalLength) while length-strict ARP input drops
+             * them. Routing ARP through the canned queue — the frame must be
+             * exactly 60 bytes, gets copied into a free RxSlot and indicated
+             * through the 60-byte persistent buffer — works regardless.
+             * RawAdjustedObserved on RAWSTATS2 measures whether the adjust
+             * takes effect on 9x either way.
              */
             if (Req->Data[12] == 0x08 && Req->Data[13] == 0x06) {
                 ULONG   i;
@@ -2083,12 +1845,10 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
             {
                 ULONG i;
                 /*
-                 * Queueing is copied from the proven INJECT_V2 path on
-                 * purpose: reuse the slot's persistent descriptor (a fresh
-                 * NdisAllocatePacket per frame drained the pool, because 9x
-                 * protocols never return them), stamp the OOB header and
-                 * status, chain the persistent buffer, set Queued LAST, and
-                 * arm the receive timer from THIS context -- armed from
+                 * Same discipline as the INJECT_V2 path: reuse the slot's
+                 * persistent descriptor, stamp the OOB header and status,
+                 * chain the persistent buffer, set Queued LAST, and arm the
+                 * receive timer from THIS context -- armed from
                  * MiniportInitialize it never fires.
                  */
                 for (i = 0; i < TS98_RAW_SLOTS; i++) {
@@ -2247,9 +2007,8 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                 S2->CaptureEnabled    = A->CaptureEnabled;
                 S2->MediaState        = A->MediaState;
                 S2->TxTotal           = A->TxTotal;
-                /* TSH4: the delivery ring's health. TxqDrops is the one that
-                 * matters -- a consumer that fell behind must never be able to
-                 * report a clean run. */
+                /* Delivery-ring health; TxqDrops matters most -- a consumer
+                 * that fell behind must never report a clean run. */
                 S2->TxqDepth          = (ULONG)TS98_TXQ;
                 S2->TxqDelivered      = A->TxqDelivered;
                 S2->TxqDrops          = A->TxqDrops;
@@ -2285,13 +2044,12 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
 
         } else if (Code == TS98_IOC_READ_FRAME) {
             /*
-             * PHASE 2: hand the caller the oldest frame no one has read yet.
-             * See TS98_FRAME_OUT for the contract and Ts98QueueSend for the
+             * Hand the caller the oldest frame no one has read yet. See
+             * TS98_FRAME_OUT for the contract and Ts98QueueSend for the
              * seqlock this pairs with.
              *
-             * Nothing here blocks. Seq 0 with STATUS_SUCCESS means "empty
-             * right now"; the caller sleeps a few ms and asks again. Gap is
-             * how many frames were lost getting here, and it is reported on
+             * Nothing blocks: Seq 0 with STATUS_SUCCESS means "empty right
+             * now". Gap counts frames lost getting here and is reported on
              * every call, including the empty ones, so a slow consumer is
              * visible even in a run that looks like it received nothing.
              */
@@ -2466,10 +2224,9 @@ NDIS_STATUS Ts98MiniportInitialize(
     A->MediaState = NdisMediaStateConnected;
 
     /*
-     * TSH6: the station address, from the INF's NetworkAddress parameter,
-     * before anything can query it or stamp a frame. That is the same
-     * connection key the adapter's Advanced page writes, so Control Panel and
-     * `ts98 setup` are both real configuration paths for it.
+     * The station address, from the INF's NetworkAddress parameter, before
+     * anything can query it or stamp a frame — the same connection key the
+     * adapter's Advanced page writes.
      */
     Ts98ReadStationMac(A, WrapperConfigurationContext);
 
@@ -2520,28 +2277,25 @@ NDIS_STATUS Ts98MiniportInitialize(
     }
 
     /*
-     * Test D: initialize the receive-indication timer. NOT armed here - the
-     * inject path fires it with NdisSetTimer(&A->RecvTimer, 0) when a frame
-     * is queued. NdisInitializeTimer (3-arg, NDIS_TIMER), NOT the
-     * NdisMInitializeTimer adapter-timer form this build no longer uses.
-     *
-     * No indication happens in Initialize itself (forbidden for a serialized
-     * miniport - that is what killed build 1); initializing a timer is setup,
-     * not indication.
+     * Initialize the receive-indication timer, NOT armed here — the inject
+     * path fires it when a frame is queued. NdisInitializeTimer (3-arg,
+     * NDIS_TIMER). No indication happens in Initialize itself: forbidden for
+     * a serialized miniport (kills the guest at the next boot, measured);
+     * initializing a timer is setup, not indication.
      */
     NdisInitializeTimer(&A->RecvTimer,
                         (PNDIS_TIMER_FUNCTION)Ts98RecvIndicateDpc,
                         (PVOID)A);
 
     /*
-     * Test E: the packet form needs two pools.
+     * The packet-indication form needs two pools.
      *
      * RecvPacketPool: packet descriptors with room for the OOB
-     * header/status the protocols read - PROTOCOL_RESERVED_SIZE_IN_PACKET
-     * (ndis.h:8319) is the sample's exact constant and the documented
-     * minimum for NdisMIndicateReceivePacket indications.
+     * header/status the protocols read — PROTOCOL_RESERVED_SIZE_IN_PACKET
+     * (ndis.h:8319) is the documented minimum for
+     * NdisMIndicateReceivePacket indications.
      *
-     * BufferPool: one descriptor per slot, each pointing at that slot's
+     * BufferPool: one descriptor per slot pointing at that slot's
      * persistent Frame bytes (inside the adapter allocation, so they
      * outlive every packet chained to them).
      */
@@ -2571,18 +2325,12 @@ NDIS_STATUS Ts98MiniportInitialize(
             if (Status == NDIS_STATUS_SUCCESS && S->Buffer != NULL) {
                 /*
                  * ONE packet descriptor per slot, allocated here once and
-                 * reused for the life of the bind. Test H proved why.
-                 *
-                 * The inject path used to NdisAllocatePacket a fresh
-                 * descriptor per frame and free none of them, on the NDIS 5
-                 * rule that the protocol hands the packet back through
-                 * ReturnPacketHandler. ReturnPacketCount measured 0 on 98 SE:
-                 * nothing ever came back. The pool is TS98_RX_SLOTS (32) deep,
-                 * so the sweep's 39 injects stopped dead at exactly 32 with
-                 * PacketPoolFails climbing and variants 10-12 never being
-                 * enqueued at all. Injection did not "stop working" -- we
-                 * drained our own pool. Reusing one descriptor per slot makes
-                 * the pool depth irrelevant to how many frames we can inject.
+                 * reused for the life of the bind. A fresh NdisAllocatePacket
+                 * per frame on the NDIS 5 rule that protocols hand packets
+                 * back through ReturnPacketHandler drains the pool instead:
+                 * ReturnPacketCount measured 0 on 98 SE, so injection would
+                 * stop dead at the pool depth. Reusing one descriptor per
+                 * slot makes pool depth irrelevant to the inject count.
                  */
                 Status = NDIS_STATUS_SUCCESS;
                 NdisAllocatePacket(&Status, &S->Packet, A->RecvPacketPool);
@@ -2615,11 +2363,11 @@ NDIS_STATUS Ts98MiniportInitialize(
     }
 
     /*
-     * TSH5: the raw full-frame receive ring. Its own pools and its own
-     * descriptors, allocated once for the life of the bind, exactly like the
-     * canned ring -- including the partial-failure cleanup, because a failed
-     * Initialize means NDIS will NOT call Halt, so anything we allocated has
-     * to be given back here or it leaks in the kernel for the session.
+     * The raw full-frame receive ring: its own pools and descriptors,
+     * allocated once for the life of the bind, exactly like the canned ring
+     * — including the partial-failure cleanup, because a failed Initialize
+     * means NDIS will NOT call Halt, so anything allocated here must be
+     * given back here or it leaks for the session.
      *
      * The buffer is described as TS98_RAW_FRAME bytes and its length is
      * adjusted per indication in the DPC, so one descriptor serves every
@@ -2713,10 +2461,9 @@ VOID Ts98MiniportHalt(IN NDIS_HANDLE MiniportAdapterContext)
     }
 
     /*
-     * Test D: cancel the receive timer FIRST - NdisCancelTimer with the
-     * cancelled-flag out-param - so its DPC can never fire against freed
-     * memory. No NdisMIndicateStatus here either - forbidden in Halt for
-     * serialized AND deserialized miniports.
+     * Cancel the receive timer FIRST — so its DPC can never fire against
+     * freed memory. No NdisMIndicateStatus here either: forbidden in Halt
+     * for serialized AND deserialized miniports.
      */
     {
         BOOLEAN bCancelled;
@@ -2724,22 +2471,17 @@ VOID Ts98MiniportHalt(IN NDIS_HANDLE MiniportAdapterContext)
     }
 
     /*
-     * Test E: packets queued but NOT yet indicated are ours to free. The
-     * ones already indicated belong to the protocols until they come back
-     * through ReturnPacket - by Halt time NDIS is tearing the binding down
-     * and our dispatch table is about to vanish, so we must not touch them.
-     * Then the pools (the slot buffers are descriptors FROM BufferPool;
-     * nothing references them once the queued packets are freed).
+     * Packets queued but NOT yet indicated are ours to free; ones already
+     * indicated belong to the protocols until ReturnPacket — by Halt time
+     * NDIS is tearing the binding down, so we must not touch them. Then the
+     * pools.
      */
     {
         ULONG i;
         for (i = 0; i < TS98_RX_SLOTS; i++) {
             TS98_RX_SLOT *S = &A->RxSlots[i];
-            /*
-             * Every slot owns its descriptor for the whole bind now, so all
-             * TS98_RX_SLOTS of them are ours to free here -- not just the ones
-             * still flagged queued.
-             */
+            /* Every slot owns its descriptor for the whole bind, so all
+             * TS98_RX_SLOTS are ours to free here. */
             if (S->Packet != NULL) {
                 NdisFreePacket(S->Packet);
             }
@@ -2748,11 +2490,10 @@ VOID Ts98MiniportHalt(IN NDIS_HANDLE MiniportAdapterContext)
         }
     }
     /*
-     * TSH5: same discipline as the canned ring. Every raw slot owns its
-     * descriptor for the whole bind, so all TS98_RAW_SLOTS of them are ours
-     * to free here -- not just the ones still flagged queued. Indicated
-     * packets are the protocols' business, and by Halt NDIS is tearing the
-     * binding down, so they are left alone exactly as above.
+     * Same discipline as the canned ring: every raw slot owns its
+     * descriptor for the whole bind, so all TS98_RAW_SLOTS are ours to free
+     * here; indicated packets are the protocols' business and are left
+     * alone.
      */
     {
         ULONG i;
@@ -2795,15 +2536,14 @@ VOID Ts98MiniportHalt(IN NDIS_HANDLE MiniportAdapterContext)
 }
 
 /*
- * Test E: the protocol is done with a packet we indicated - hand it back to
- * the pool. NdisReturnPacket (singular) does not exist in this DDK; the
- * export is NdisReturnPackets (ndis.h:8323), an array form, so we pass the
- * address of our one packet and a count of 1.
+ * The protocol is done with a packet we indicated — hand it back to the
+ * pool. NdisReturnPacket (singular) does not exist in this DDK; the export
+ * is NdisReturnPackets (ndis.h:8323), an array form, so we pass the address
+ * of our one packet and a count of 1.
  *
  * The packet's buffer chain still points at the slot's persistent Frame
- * bytes; that is deliberate - the next NdisReinitializePacket on a recycled
- * descriptor detaches it, and the descriptor itself is never freed until
- * Halt.
+ * bytes; deliberate — the next NdisReinitializePacket on a recycled
+ * descriptor detaches it, and the descriptor is never freed until Halt.
  */
 VOID Ts98MiniportReturnPacket(IN NDIS_HANDLE MiniportAdapterContext,
                               IN PNDIS_PACKET Packet)
@@ -2812,10 +2552,9 @@ VOID Ts98MiniportReturnPacket(IN NDIS_HANDLE MiniportAdapterContext,
     PTS98_ADAPTER A = (PTS98_ADAPTER)MiniportAdapterContext;
 
     /*
-     * Test H: count returns. If protocols never give our packets back, the
-     * 32-descriptor pool drains and injection stops succeeding - silently,
-     * after enough frames, in a way that looks exactly like the platform
-     * having stopped working. PacketPoolFails is the other half of that.
+     * Count returns: if protocols never give packets back, the pool drains
+     * and injection stops succeeding silently after enough frames.
+     * PacketPoolFails is the other half of that.
      */
     if (A != NULL) {
         A->ReturnPacketCount++;
@@ -2853,17 +2592,12 @@ NDIS_STATUS Ts98MiniportSend(IN NDIS_HANDLE MiniportAdapterContext,
     /*
      * The counter is the round-trip signal: a frame appearing here after an
      * inject means the OS accepted the upward indication and transmitted a
-     * reply down through us. Test G proved that signal means something when it
-     * is read against an idle baseline.
-     *
-     * Test H additionally keeps the bytes, when the probe has enabled capture,
-     * so "sent +N" can be turned into "here is frame N, and this is what it
-     * is". Capture is opt-in because it is the only new kernel behaviour here;
-     * with it off, this function does exactly what it did in Test G.
+     * reply down through us (read against an idle baseline). When capture is
+     * enabled the bytes are kept too, so a count can be turned into a frame.
      *
      * Completing SYNCHRONOUSLY (returning SUCCESS, never deferring) is
-     * deliberate and unchanged: calling NdisMSendComplete later, from a DPC,
-     * resets NDIS.VXD on 9x.
+     * deliberate: calling NdisMSendComplete later, from a DPC, resets
+     * NDIS.VXD on 9x.
      */
     if (A != NULL) {
         A->FramesSent++;
@@ -2885,8 +2619,8 @@ NDIS_STATUS Ts98MiniportSend(IN NDIS_HANDLE MiniportAdapterContext,
 }
 
 /*
- * Test F: the OID set this driver answers with real values, and in which
- * order. Everything NOT in this list keeps the Test B lie.
+ * The OIDs this driver answers with real values, in this order. Everything
+ * NOT in this list keeps the default-case answer (see the query handler).
  */
 static const NDIS_OID Ts98SupportedOids[] = {
     OID_GEN_SUPPORTED_LIST,
@@ -2923,24 +2657,12 @@ static const NDIS_OID Ts98SupportedOids[] = {
 };
 
 /*
- * Test F: answer the FULL well-formed set instead of three OIDs and a lie.
- *
- * Every build through Test E answered most OIDs with the known-good driver's
- * lie (SUCCESS + 0 bytes). That is safe to boot with - the crash ladder
- * proved NOT_SUPPORTED is what kills the guest - but it means every layer
- * that consults the miniport (binding, filtering, indication setup) gets
- * empty or zero where a real NIC provides values. This driver answers
- * honestly and completely: a SUPPORTED_LIST array, HARDWARE_STATUS=Ready,
- * MEDIA=NdisMedium802_3, the station MAC (a zero MAC breaks the stack's RX
- * filtering), LOOKAHEAD/BLOCK sizes, and a STORED packet filter -- the
- * protocol sets OID_GEN_CURRENT_PACKET_FILTER so the miniport will indicate
- * receive packets to it.
- *
- * Test F therefore stores and reports the filter, answers the station MAC
- * with the frame's own source MAC (Ts98StationMac()), and fills in the rest of
- * the set with defensible values. OIDs OUTSIDE this list keep the lie -
- * NOT_SUPPORTED for them crashed the guest at boot in three builds, and a
- * NOT_SUPPORTED default is not portable to this 9x wrapper.
+ * Answer the full well-formed OID set instead of a zero-byte default:
+ * SUPPORTED_LIST, HARDWARE_STATUS=Ready, MEDIA=NdisMedium802_3, the station
+ * MAC (a zero MAC breaks the stack's RX filtering), LOOKAHEAD/BLOCK sizes,
+ * and the STORED packet filter. OIDs OUTSIDE Ts98SupportedOids keep the
+ * zero-byte default — NOT_SUPPORTED for them crashed the guest at boot in
+ * three builds, and it is not portable to this 9x wrapper.
  */
 NDIS_STATUS Ts98MiniportQueryInformation(
     IN  NDIS_HANDLE MiniportAdapterContext,
@@ -2966,7 +2688,7 @@ NDIS_STATUS Ts98MiniportQueryInformation(
         return NDIS_STATUS_NOT_SUPPORTED;
     }
 
-    /* Test H: record the ask before answering it. */
+    /* Record the ask before answering it. */
     Ts98TraceOid(A, Oid, 0, (ULONG)InformationBufferLength);
 
     pInfo   = NULL;
@@ -2987,10 +2709,8 @@ NDIS_STATUS Ts98MiniportQueryInformation(
     case OID_GEN_MEDIA_SUPPORTED:
     case OID_GEN_MEDIA_IN_USE:
         /*
-         * NdisMedium802_3 (the NDIS_MEDIUM enum) - verified present in this
-         * DDK's ntddndis.h. The constants an earlier build reached for
-         * (NDIS_MEDIA_802_3 / NdisPhysicalMedium802_3) are DIFFERENT names
-         * that genuinely do not exist here; this one does.
+         * NdisMedium802_3 — the NDIS_MEDIUM enum name present in this DDK's
+         * ntddndis.h; NDIS_MEDIA_802_3 / NdisPhysicalMedium802_3 do not exist.
          */
         Medium  = NdisMedium802_3;
         pInfo   = &Medium;
@@ -3057,8 +2777,8 @@ NDIS_STATUS Ts98MiniportQueryInformation(
 
     case OID_802_3_PERMANENT_ADDRESS:
     case OID_802_3_CURRENT_ADDRESS:
-        /* Per-adapter (TSH6). The adapter outlives the request, so pointing
-         * into it is safe -- and it is the only copy of the truth. */
+        /* Per-adapter. The adapter outlives the request, so pointing into
+         * it is safe -- and it is the only copy of the truth. */
         pInfo   = (PVOID)A->StationMac;
         CopyLen = 6;
         break;
@@ -3088,10 +2808,9 @@ NDIS_STATUS Ts98MiniportQueryInformation(
 
     default:
         /*
-         * TEST B: the known-good driver's behavior - SUCCESS with zero bytes
-         * written. NOT_SUPPORTED here crashed the guest at every boot across
-         * three builds. The 9x wrapper does not tolerate it.
-         * BytesWritten was set to 0 at the top of the function; leave it.
+         * SUCCESS with zero bytes written. NOT_SUPPORTED here crashed the
+         * guest at every boot across three builds — the 9x wrapper does not
+         * tolerate it.
          */
         return NDIS_STATUS_SUCCESS;
     }
@@ -3114,18 +2833,14 @@ NDIS_STATUS Ts98MiniportQueryInformation(
 
 /*
  * W_SET_INFORMATION_HANDLER's last two parameters are PULONG, NOT ULONG
- * (ndis.h:9412). Passing ULONG here is a real stack-corruption bug, not a
- * cosmetic mismatch — NDIS writes through a pointer we never gave it.
+ * (ndis.h:9412) — NDIS writes through a pointer, so passing ULONG is a
+ * stack-corruption bug.
  *
- * Test F: the packet filter is now STORED, not swallowed. The protocol sets
- * this OID so the miniport will indicate receive packets to it. Every build
- * through Test E accepted the set and kept
- * nothing, then answered the query with the zero-byte lie - if the 9x
- * wrapper consults that state, we were telling it "indicate nothing".
- *
- * We still indicate every frame we are handed rather than filtering by the
- * stored value: over-indicating is safe, under-indicating is the failure
- * mode this whole thread exists to remove.
+ * The packet filter is STORED: the protocol sets this OID so the miniport
+ * will indicate receive packets to it, and answering the query with zero
+ * would tell the 9x wrapper "indicate nothing". We still indicate every
+ * frame rather than filtering by the stored value — over-indicating is
+ * safe, under-indicating is the failure mode to avoid.
  */
 NDIS_STATUS Ts98MiniportSetInformation(
     IN  NDIS_HANDLE MiniportAdapterContext,
@@ -3148,7 +2863,7 @@ NDIS_STATUS Ts98MiniportSetInformation(
         return NDIS_STATUS_SUCCESS;
     }
 
-    /* Test H: record the ask before answering it. */
+    /* Record the ask before answering it. */
     Ts98TraceOid(A, Oid, 1, (ULONG)InformationBufferLength);
 
     if (Oid == OID_GEN_CURRENT_PACKET_FILTER &&
@@ -3179,11 +2894,11 @@ NDIS_STATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
     Chars.InitializeHandler       = Ts98MiniportInitialize;
     Chars.HaltHandler             = Ts98MiniportHalt;
     Chars.ResetHandler            = Ts98MiniportReset;
-    /* Test E: required once we indicate via NdisMIndicateReceivePacket -
-     * the protocols return indicated packets through this handler. */
+    /* Required once we indicate via NdisMIndicateReceivePacket: the
+     * protocols return indicated packets through this handler. */
     Chars.ReturnPacketHandler     = Ts98MiniportReturnPacket;
-    /* TEST A: ReconfigureHandler deliberately NOT registered (one variable
-     * removed; the handler is still compiled in, see the Test A note). */
+    /* ReconfigureHandler deliberately NOT registered; the handler below is
+     * compiled but unwired. */
     Chars.SendHandler             = Ts98MiniportSend;
     Chars.QueryInformationHandler = Ts98MiniportQueryInformation;
     Chars.SetInformationHandler   = Ts98MiniportSetInformation;

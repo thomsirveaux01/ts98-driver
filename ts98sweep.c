@@ -122,14 +122,10 @@
 #endif
 
 /*
- * BUILD TAG -- must equal TS98_BUILD_TAG in ts98min.c, VERBATIM.
- *
- * This constant lives in TWO files and nothing enforces that they agree. On
- * the driver was bumped to TSH4 and this one was left at TSH3, so
- * the first pull run against the new driver printed "VERDICT: INVALID. The
- * loaded driver is not the build this probe was written against" and aborted
- * -- a false negative caused entirely by the instrument. The log proved it:
- * the driver reported 54534834 (TSH4) and was in fact the staged build.
+ * BUILD TAG -- must equal TS98_BUILD_TAG in ts98min.c, VERBATIM. The
+ * constant lives in TWO files with nothing enforcing agreement, and a
+ * one-sided bump once aborted the probe against the correct driver with
+ * "VERDICT: INVALID" (measured).
  *
  * Bump BOTH files, in the same edit, every time the driver's tag changes.
  * The check itself stays fatal: its whole job is to catch a stale .sys.
@@ -150,7 +146,7 @@
 #define TS98_MODE_ARP_REQ_FOREIGN  11
 #define TS98_MODE_ARP_REPLY        12
 
-/* TSH5 raw receive ring -- sizes must match ts98min.c exactly. */
+/* Raw receive ring -- sizes must match ts98min.c exactly. */
 #define TS98_RAW_FRAME 1536
 #define TS98_RAW_MINLEN 60
 
@@ -169,8 +165,8 @@ typedef struct _TS98_RAW_STATS {
     ULONG RawMaxLen;
 } TS98_RAW_STATS;
 
-/* TSH8: six frozen fields + the ARP-routing counters and the adjust
- * measurement. Must match TS98_RAW_STATS2 in ts98min.c exactly. */
+/* Six frozen fields + the ARP-routing counters and the adjust measurement.
+ * Must match TS98_RAW_STATS2 in ts98min.c exactly. */
 typedef struct _TS98_RAW_STATS2 {
     ULONG RawInjected;
     ULONG RawIndicated;
@@ -186,7 +182,6 @@ typedef struct _TS98_RAW_STATS2 {
 
 #define TS98_TX_RING   24
 #define TS98_TX_SNAP   64
-#define TS98_TXQ       8      /* TSH4 delivery ring -- must match ts98min.c */
 #define TS98_TXQ_FRAME 1536
 #define TS98_OIDLOG    64
 
@@ -220,8 +215,8 @@ typedef struct _TS98_STATS2 {
     ULONG CaptureEnabled;
     ULONG MediaState;
     ULONG TxTotal;
-    /* TSH4: these four were Reserved[4]. Same size, so a TSH3 driver's
-     * STATS2 still lands correctly -- it just leaves them zero. */
+    /* These four replaced Reserved[4] at the same size, so an older
+     * driver's STATS2 still lands correctly -- it just leaves them zero. */
     ULONG TxqDepth;
     ULONG TxqDelivered;
     ULONG TxqDrops;
@@ -256,8 +251,8 @@ typedef struct _TS98_OID_DUMP {
 } TS98_OID_DUMP;
 
 /*
- * TSH4 TS98_IOC_READ_FRAME output -- one complete frame per call, pulled off
- * the driver's delivery ring. This is the shape a Go tun.Device will wrap, so
+ * TS98_IOC_READ_FRAME output -- one complete frame per call, pulled off the
+ * driver's delivery ring. This is the shape a Go tun.Device wraps, so
  * getting it right here is the ABI decision, not an implementation detail.
  */
 typedef struct _TS98_FRAME_OUT {
@@ -457,7 +452,7 @@ static void DecodeFrame(const TS98_TX_ENTRY *e)
          e->Truncated ? "  TRUNCATED" : "");
 }
 
-/* TSH5 round-trip frame building */
+/* Round-trip frame building */
 
 /* RFC 1071, spelled out. Written here rather than trusted to a library for
  * the same reason the driver has its own: the bytes have to be right and
@@ -475,22 +470,21 @@ static unsigned short Checksum16(const unsigned char *p, int len)
 }
 
 /*
- * Must match ts98min.c's Ts98MacAddr / Ts98PeerMac.
+ * Must match ts98min.c's Ts98MacDefault / Ts98PeerMac.
  *
  * The destination is OUR MAC, deliberately and specifically: a frame carrying
- * a unicast IP destination but broadcast at L2 is discarded before IP input.
- * That single fact accounted for every Test A-G "sent +0".
+ * a unicast IP destination but broadcast at L2 is discarded before IP input
+ * (measured).
  */
 static unsigned char RtOurMac[6]  = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x01 };
 static const unsigned char RtPeerMac[6] = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x02 };
 
 /*
- * TSH6: RtOurMac is the FALLBACK above until QueryOurMac() replaces it with
- * what the driver actually has. A provisioned machine has a per-machine
- * address, and a round-trip frame addressed to the built-in default would then
- * be a frame to somebody who is not us -- a false negative with the driver's
- * name on it. So the probe asks, prints the answer with its provenance, and
- * builds its frames from that.
+ * RtOurMac is the FALLBACK above until QueryOurMac() replaces it with what
+ * the driver actually has: a provisioned machine's address is per-machine,
+ * and a round-trip frame addressed to the built-in default would be a frame
+ * to somebody who is not us -- a false negative. So the probe asks, prints
+ * the answer with its provenance, and builds its frames from that.
  */
 typedef struct _TS98_MAC_INFO {
     unsigned char Mac[6];
@@ -530,31 +524,23 @@ static void QueryOurMac(HANDLE h)
 /* ARP REPLY from the peer to us: 42 bytes of header, padded to the 60-byte
  * Ethernet minimum, so 60 bytes on the wire.
  *
- * Injected first because the stack cannot emit an IPv4 reply to a peer it has
- * no MAC for -- Test I showed an injected ARP reply does populate the cache.
+ * Injected first because the stack cannot emit an IPv4 reply to a peer it
+ * has no MAC for -- an injected ARP reply does populate the cache (measured).
  *
- * THE PADDING IS NOT COSMETIC. Measured (RT1.LOG): the unpadded
- * 42-byte frame was refused by the driver with ERROR_INVALID_PARAMETER (87),
- * because INJECT_RAW enforces TS98_RAW_MINLEN 60 -- both on the ioctl input
- * length and on Req->Len. That is the driver being correct: 60 is the smallest
- * legal Ethernet frame, and a real NIC pads every ARP packet to 60 before it
- * hits the wire. The old canned 60-byte ARP frame in the INJECT_V2 path had
- * been padded all along, which is why it worked and this did not. A 42-byte
- * "raw" frame is a caller bug, and the caller was the caller. */
+ * The padding is not cosmetic: INJECT_RAW enforces TS98_RAW_MINLEN 60 (the
+ * smallest legal Ethernet frame without FCS) on both the ioctl input length
+ * and Req->Len, so a 42-byte frame is refused with
+ * ERROR_INVALID_PARAMETER. */
 static int BuildArpReplyDst(unsigned char *f, const unsigned char peerIp[4],
                             const unsigned char ourIp[4], int bcast)
 {
     int i;
     /*
-     * `bcast` picks the Ethernet destination. This is the one field on which
-     * the raw ARP reply differs from the CANNED mode-12 ARP reply that Test I
-     * proved does populate 98's ARP cache: ts98min.c sets dm = Ts98BcastMac
-     * for every ARP mode (line ~972), so the canned frame arrives broadcast
-     * and ours arrived unicast to our own MAC. Real ARP replies are unicast,
-     * so the raw choice is the theoretically correct one -- but measurement
-     * already caught this stack making an L2-destination rule that the theory
-     * did not predict (a unicast-IP frame broadcast at L2 is dropped before IP
-     * input), so this is measured, not argued.
+     * `bcast` picks the Ethernet destination. Canned ARP modes always arrive
+     * broadcast (ts98min.c uses Ts98BcastMac for every ARP mode); real ARP
+     * replies are unicast, the theoretically correct choice -- but this stack
+     * has already made an L2-destination rule theory did not predict, so
+     * this is measured, not argued.
      */
     if (bcast) {
         for (i = 0; i < 6; i++) f[i] = 0xFF;
@@ -705,20 +691,15 @@ static int Inject(HANDLE h, ULONG mode, const unsigned char dst[4],
     req.Id   = id;
     req.Mode = mode;
     /* DstMac / SrcMac left zero: the driver uses the mode's own defaults, so
-     * the control variants come out byte-identical to Test G and Test F. */
+     * the control variants come out byte-identical to the original control
+     * frames. */
 
     /*
-     * Ask for the queued flag in a REAL output buffer. The first draft here
-     * passed NULL/0 and so could never see it at all.
-     *
-     * What the byte actually means, learned the hard way: an earlier driver
-     * set IoStatus.Information = 1 WITHOUT writing an output payload, and under
-     * METHOD_BUFFERED the I/O manager then copied one byte of SystemBuffer -
-     * which still held the caller's INPUT, since input 40 B > output 4 B and
-     * they share one buffer. T98PROBE's `queued=100` was therefore ten copies
-     * of the first byte of 10.99.0.1, not ten successful enqueues. The driver
-     * now writes the ULONG and reports the byte count it wrote, so 1 here
-     * really does mean "this frame went onto the indication queue".
+     * Ask for the queued flag in a REAL output buffer: the driver writes the
+     * ULONG and reports the byte count it wrote, so 1 here really does mean
+     * "this frame went onto the indication queue" (an earlier driver that
+     * reported Information without writing handed back bytes of the caller's
+     * own input as the flag -- measured).
      */
     *queuedOut = 0;
     if (!DeviceIoControl(h, TS98_IOC_INJECT_V2, &req, sizeof(req),
@@ -812,12 +793,9 @@ typedef struct {
 } FRAMEVARIANT;
 
 /*
- * NOT called VARIANT. <windows.h> pulls in the OLE Automation tagVARIANT, so
- * `typedef struct {...} VARIANT` compiles right up to the first use and then
- * produces "'name' is not a member of 'tagVARIANT'". Measured on this box:
- * VC6, first build attempt. VC6 also then reports "Inject: too few actual
- * parameters", because the call resolves to a completely different function.
- * Every one of those errors is one name collision.
+ * NOT called VARIANT: <windows.h> pulls in OLE's tagVARIANT, and the
+ * collision produces cascading VC6 errors ("not a member of 'tagVARIANT'",
+ * "too few actual parameters") at unrelated-looking sites (measured).
  */
 static const FRAMEVARIANT Variants[] = {
     { "ARP who-has US",
@@ -899,8 +877,8 @@ static const FRAMEVARIANT Variants[] = {
 
 /*
  * Run a command line and walk away. CreateProcessA, never CreateProcessW: the
- * W form is a #120 ERROR_CALL_NOT_IMPLEMENTED stub on 98 (measured, probe t41,
- * rules.md), and the child really does run under the A form.
+ * W form is a #120 ERROR_CALL_NOT_IMPLEMENTED stub on 98 (measured), and the
+ * child really does run under the A form.
  *
  * We do not wait for the child. The point is to make the guest send something
  * while we are pulling; waiting would stop the pull. Returning 0 means the
@@ -944,12 +922,12 @@ int main(int argc, char **argv)
     int   echoTotal = 0, rtEcho = 0, rtArpReq = 0, rtIp = 0, rtArpRep = 0;
     int   discardArpRep = 0;
     int   peekMode = 0;
-    int   pullMode = 0;      /* TSH4 phase 2: read frames OUT via READ_FRAME */
-    int   rtMode = 0;        /* TSH5: inject a full frame, read the reply back */
-    int   arpMode = 0;       /* SWP7: inject ONLY the ARP reply, then read */
-    int   rawMode = 0;       /* SWP7: read the raw counters, inject nothing */
-    int   rtArpBcast = 0;    /* SWP9: raw ARP reply with a broadcast L2 dst */
-    int   rtArpCanned = 0;   /* SWP9: populate the cache with canned mode 12 */
+    int   pullMode = 0;      /* read frames OUT via READ_FRAME */
+    int   rtMode = 0;        /* inject a full frame, read the reply back */
+    int   arpMode = 0;       /* inject ONLY the ARP reply, then read */
+    int   rawMode = 0;       /* read the raw counters, inject nothing */
+    int   rtArpBcast = 0;    /* raw ARP reply with a broadcast L2 dst */
+    int   rtArpCanned = 0;   /* populate the cache with canned mode 12 */
     int   rtPayload = 1000;  /* ICMP payload bytes for the rt frame */
     int   haveCount = 0;     /* a bare number was given on the command line */
     char  peekTag[4] = "1";
@@ -972,54 +950,42 @@ int main(int argc, char **argv)
             useCapture = 0;
         } else if (_stricmp(argv[i], "pull") == 0) {
             /*
-             * PULL MODE -- the phase-2 instrument.
-             *
-             * Everything measured so far read frames out of the DIAGNOSTIC
-             * ring: whole-ring dumps, 64-byte snapshots, no cursor. That is
-             * enough to identify a frame and not enough to carry traffic. Pull
-             * mode uses the new TS98_IOC_READ_FRAME: one complete frame per
-             * call, oldest first, through a cursor the driver owns, with the
-             * loss counters reported on every call.
+             * PULL MODE -- reads through TS98_IOC_READ_FRAME: one complete
+             * frame per call, oldest first, through a cursor the driver owns,
+             * with the loss counters reported on every call. The diagnostic
+             * ring's whole-ring dumps identify frames; this path is what
+             * carries traffic.
              *
              * It injects nothing. It spawns its own traffic (ping, and the
-             * static ARP entry between the two pings) so that ONE run in ONE
-             * window reproduces the whole Test K matrix through the new read
-             * path -- no second DOS box, no typing race against a 20-second
-             * window.
+             * static ARP entry between the two pings) so one run in one
+             * window exercises the whole matrix through the read path.
              *
              * A bare number sets the window in seconds; default 20.
              */
             pullMode = 1;
         } else if (_stricmp(argv[i], "rt") == 0) {
             /*
-             * ROUND TRIP -- the TSH5 instrument, and the one that matters.
-             * Inject a COMPLETE frame of a real size through INJECT_RAW, then
-             * read whatever the stack sends back out of the delivery ring.
-             * One process, one window, one boot: inbound and outbound in the
-             * same measurement.
+             * ROUND TRIP -- inject a COMPLETE frame of a real size through
+             * INJECT_RAW, then read whatever the stack sends back out of the
+             * delivery ring: inbound and outbound in the same measurement,
+             * one process, one window, one boot.
              */
             rtMode = 1;
         } else if (_stricmp(argv[i], "peek") == 0) {
             /*
-             * PEEK MODE -- the rung 8 instrument.
-             *
-             * Everything proven so far is the stack answering a datagram that
-             * ARRIVED from outside. A game sends from a LOCAL socket, which
-             * enters the same send path by a different door, and nobody has yet
-             * measured whether 98's stack will route local traffic to this
-             * adapter at all. Peek is what makes that measurable:
+             * PEEK MODE -- measures whether 98's stack routes LOCALLY
+             * originated traffic to this adapter (a game sends from a local
+             * socket; everything else here proves the answering path):
              *
              *   t98sweep 10.99.0.1 peek p1     <- baseline: stats + ring
              *   ping 10.99.0.2                 <- locally originated traffic
-             *   t98sweep 10.99.0.1 peek p2     <- same, and any NEW Seq in the
-             *                                     ring is a frame the stack
-             *                                     sent because we typed a
-             *                                     command
+             *   t98sweep 10.99.0.1 peek p2     <- any NEW Seq in the ring is
+             *                                     a frame the stack sent
              *
              * It sends nothing, waits nothing and judges nothing -- it only
              * turns capture on and reads. An outbound ARP REQUEST for the ping
-             * target is a PASS: it means the stack chose this adapter as the
-             * egress interface, which is the whole question.
+             * target is a PASS: the stack chose this adapter as the egress
+             * interface.
              */
             peekMode = 1;
         } else if (_stricmp(argv[i], "arp") == 0) {
@@ -1077,9 +1043,8 @@ int main(int argc, char **argv)
 
     Emit("=== ts98 frame sweep (Test H) ===\n");
     /* The probe's own identity, in the log, separate from the driver tag it
-     * checks: SWP5's rt mode died on a 42-byte ARP frame, and the driver tag
-     * was identical in both builds, so the log alone could not say which
-     * probe produced it. Say which probe ran, every time. */
+     * checks: two probe builds sharing one driver tag once produced logs
+     * indistinguishable from the host side. Say which probe ran, every time. */
     Emit("probe     SWP11             (TSH9: tag for the 32-slot TX-ring driver)\n");
     Emit("device    %s\n", TS98_DEV);
     Emit("our-ip    %u.%u.%u.%u\n", ourIp[0], ourIp[1], ourIp[2], ourIp[3]);
@@ -1130,11 +1095,9 @@ int main(int argc, char **argv)
     Emit("\n");
 
     /*
-     * Enable capture BEFORE the first stats read. Test I's run showed
-     * FramesSent +14 against TxTotal 11 with zero capture misses: the start
-     * STATS2 was taken while capture was still off, so sends in that window
-     * moved the counter but not the ring. Enabling first makes the two
-     * counters comparable from the first line of this log.
+     * Enable capture BEFORE the first stats read: enabling it later moves
+     * FramesSent but not the ring for the gap window, and the two counters
+     * stop being comparable from the first line of the log (measured).
      */
     if (useCapture) {
         ULONG onEarly = 1;
@@ -1164,10 +1127,9 @@ int main(int argc, char **argv)
          start.PacketPoolFails);
     /*
      * NdisMediaStateConnected is ZERO in this DDK -- ntddndis.h:1541 lists it
-     * FIRST in the enum, so Connected=0 and Disconnected=1. An earlier build
-     * printed "0 = disconnected" here and that legend was backwards; it nearly
-     * turned a correctly-connected adapter into a written-up "loose end".
-     * Print the NAME, not a bare number, so the legend cannot drift again.
+     * FIRST in the enum, so Connected=0 and Disconnected=1. Print the NAME,
+     * not a bare number: a backwards legend once nearly turned a correctly
+     * connected adapter into a written-up "loose end".
      */
     Emit("  MediaState          %lu (%s)\n", start.MediaState,
          start.MediaState == 0ul ? "CONNECTED -- NdisMediaStateConnected is 0"
@@ -1381,16 +1343,13 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* SWP7 -- the two isolation modes. A raw inject used to fault the
-     * caller (invalid page fault in KERNEL32 right after INJECT_RAW); the
-     * fault could be in the ioctl, in the receive DPC indicating the frame,
-     * or downstream in 98's own ARP/IP input. The driver's raw counters live
-     * in the ADAPTER block and outlive a user-mode crash, so a second
-     * process can localize it: injected 0/rejected 0 -> never reached the
-     * queue; injected 1/indicated 0 -> the DPC never pushed it up;
-     * injected 1/indicated 1 -> the fault is below us. `arp` injects only
-     * the 60-byte ARP reply; `raw` injects nothing and only reads — run it
-     * after a crash. */
+    /* The two isolation modes. The driver's raw counters live in the ADAPTER
+     * block and outlive a user-mode crash, so a second process can localize
+     * a fault: injected 0/rejected 0 -> never reached the queue;
+     * injected 1/indicated 0 -> the DPC never pushed it up; injected 1/
+     * indicated 1 -> the fault is below us. `arp` injects only the 60-byte
+     * ARP reply; `raw` injects nothing and only reads — run it after a
+     * crash. */
     if (rawMode) {
         TS98_RAW_STATS2 rs2;
 
@@ -1407,7 +1366,6 @@ int main(int argc, char **argv)
             Emit("  longest frame accepted   %lu\n", (unsigned long)rs2.RawMaxLen);
             Emit("  indicated minus injected %ld\n",
                  (long)rs2.RawIndicated - (long)rs2.RawInjected);
-            /* TSH8 additions */
             Emit("  arp routed (canned)      %lu\n", (unsigned long)rs2.ArpRouted);
             Emit("  arp rejected (len != 60) %lu\n", (unsigned long)rs2.ArpRejected);
             Emit("  arp busy (no free slot)  %lu\n", (unsigned long)rs2.ArpBusy);
@@ -1474,11 +1432,10 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* TSH5 -- the round trip on one machine: inject a realistically sized
-     * frame, let the stack do what it does, read the answer out of the
-     * delivery ring. A matching reply proves the driver carries real traffic
-     * both directions and leaves only the client (addresses, proxy ARP,
-     * routes, tunnel); no reply localizes the gap here. */
+    /* The round trip on one machine: inject a realistically sized frame,
+     * let the stack do what it does, read the answer out of the delivery
+     * ring. A matching reply proves the driver carries real traffic both
+     * directions; no reply localizes the gap here. */
     if (rtMode) {
         TS98_INJECT_RAW rq;
         TS98_RAW_STATS  rs0, rs1;
@@ -1520,22 +1477,12 @@ int main(int argc, char **argv)
 
         /* step 1: give the stack a MAC for the peer */
         /*
-         * THE OUTPUT ARGUMENTS ARE NOT OPTIONAL HERE. SWP6 passed
-         * (NULL, 0, NULL, NULL) -- no output buffer and no lpBytesReturned --
-         * and the guest answered "SWP6 caused an invalid page fault in module
-         * KERNEL32.DLL at 0167:bffa9332, EAX=00000000" with nothing after the
-         * call ever running. SWP7's `arp` mode makes the SAME call with real
-         * pointers and returns "queued=1, injected 1, indicated 1" cleanly.
-         * Same guest, same driver, same 60-byte frame, same input length: the
-         * only difference is these four arguments. On a SYNCHRONOUS handle
+         * THE OUTPUT ARGUMENTS ARE NOT OPTIONAL: on a SYNCHRONOUS handle
          * kernel32's DeviceIoControl writes through lpBytesReturned, so NULL
-         * there is a null-pointer write inside kernel32 -- which is exactly
-         * what the fault reported (module KERNEL32.DLL, EAX=0).
-         *
-         * The proven Inject() helper in this same file has always passed real
-         * pointers, with a comment saying an earlier draft that passed
-         * NULL/0 "could never see it at all". The lesson was already written
-         * down here and the new rt code ignored it.
+         * there is a null-pointer write inside kernel32 — measured: an
+         * INJECT_RAW call passed (NULL, 0, NULL, NULL) faulted in
+         * KERNEL32.DLL with EAX=0 and nothing after the call ever ran, while
+         * the same call with real pointers returns cleanly.
          */
         Emit("  ARP method               %s\n",
              rtArpCanned ? "CANNED INJECT_V2 mode 12 (the Test I path)"
@@ -1547,18 +1494,15 @@ int main(int argc, char **argv)
         bytes    = 0;
         if (rtArpCanned) {
             /*
-             * The known-good ARP injection. Test I used this and the stack
-             * then emitted IPv4 frames with zero ARP requests, which is what
-             * "the cache got populated" means in practice. If THIS variant
-             * closes the round trip while the raw ones do not, the raw echo
-             * frame is fine and the fault is specific to how the raw ARP
-             * frame is delivered -- most likely its length: the raw path
-             * resizes one persistent 1536-byte buffer per indication with
-             * NdisAdjustBufferLength, and if that call does nothing on 98,
-             * every raw frame is indicated as 1536 bytes. IP input can live
-             * with that (it trusts the IP total-length field, and 1536 >=
-             * 1042), ARP is under no obligation to. That single hypothesis
-             * explains both halves of the SWP8 result.
+             * The known-good ARP injection (the canned path; measured, the
+             * stack then emits IPv4 frames with zero ARP requests). If THIS
+             * variant closes the round trip while the raw ones do not, the
+             * fault is specific to how the raw ARP frame is delivered —
+             * most likely its length: the raw path resizes one persistent
+             * 1536-byte buffer per indication with NdisAdjustBufferLength,
+             * and if that call does nothing on 98, IP input can live with a
+             * 1536-byte indication (it trusts TotalLength) but length-strict
+             * ARP input cannot.
              */
             if (!Inject(h, (ULONG)TS98_MODE_ARP_REPLY, ourIp, peer, 0x43410001ul,
                         &rtQueued)) {
@@ -1659,12 +1603,11 @@ int main(int argc, char **argv)
         }
 
         /*
-         * TSH8: the RAWSTATS2 read. ArpRouted tells us the ARP reply took
-         * the canned path (on a TSH8 driver the routing is unconditional),
-         * ArpBusy/ArpRejected say whether the canned queue could take it,
-         * and RawAdjustedObserved is the measurement that retires or
-         * confirms the NdisAdjustBufferLength-is-a-no-op hypothesis
-         * regardless of which way the verdict goes.
+         * The RAWSTATS2 read: ArpRouted says the ARP reply took the canned
+         * path (the routing is unconditional on current drivers),
+         * ArpBusy/ArpRejected whether the canned queue could take it, and
+         * RawAdjustedObserved retires or confirms the
+         * NdisAdjustBufferLength-is-a-no-op hypothesis either way.
          */
         {
             TS98_RAW_STATS2 rs2;
@@ -1904,17 +1847,14 @@ int main(int argc, char **argv)
 
     /* the round trip, with ARP resolved */
     /*
-     * Test H's one positive (mode 2) produced an ARP REQUEST, not an echo
-     * reply: the stack accepted the echo, decided to answer it, and then had
-     * no MAC for the peer, so what came out was address resolution. Nothing
-     * can ever put an IPv4 frame on the wire until that ARP entry exists --
-     * and creating it is exactly what a tunnel client has to do in production
+     * An accepted echo with no peer MAC produces an ARP REQUEST, not a reply:
+     * nothing puts an IPv4 frame on the wire until that ARP entry exists --
+     * and creating it is exactly what a tunnel client must do in production
      * anyway, by answering ARP for the peer addresses it represents.
      *
      * So: inject the ARP REPLY that resolves the peer to the peer MAC, then
-     * inject the echo, then look for an ICMP type 0 ECHO REPLY in the ring.
-     * This is the first test in the project that asks the stack to BUILD a
-     * complete IPv4 frame rather than to move a counter.
+     * inject the echo, then look for an ICMP type 0 ECHO REPLY in the ring —
+     * the stack BUILDING a complete IPv4 frame, not moving a counter.
      */
     {
         unsigned char rtPeer[4];
@@ -1988,13 +1928,11 @@ int main(int argc, char **argv)
             Emit("  the cache. That is the next thing to fix, and it is ours.\n");
         } else if (rtIp > 0) {
             /*
-             * DEFECT 6, fixed. Test I's log printed "No outbound frame at all
-             * from the resolved sequence" directly under three captured outbound
-             * IPv4 frames, because this branch tested only rtEcho and rtArpReq -
-             * and rtEcho was pinned at 0 by defect 5. IPv4 frames out with no
-             * ARP request is the SUCCESS shape for the ARP question: the stack
-             * had a next-hop MAC and used it. Say that, and say plainly that
-             * the frame TYPE is still unread if the capture could not classify.
+             * This branch must exist: IPv4 frames out with no ARP request is
+             * the SUCCESS shape for the ARP question (the stack had a
+             * next-hop MAC and used it) even when the reply classifier reads
+             * zero. A log that said "no outbound frame" under captured IPv4
+             * frames was exactly this branch missing.
              */
             Emit("  IPv4 frames went out to the peer MAC with NO ARP request:\n");
             Emit("  the injected ARP REPLY DID populate the cache, and the\n");

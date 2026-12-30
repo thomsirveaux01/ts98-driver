@@ -70,7 +70,7 @@
 /* A function number the driver has never heard of. Must be refused. */
 #define TS98_IOC_CONTROL CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, \
                                   METHOD_BUFFERED, FILE_ANY_ACCESS)
-/* Test G: inject an ARP request instead of an ICMP echo. */
+/* Inject an ARP request instead of an ICMP echo. */
 #define TS98_IOC_INJECT_ARP \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -184,8 +184,8 @@ int main(int argc, char **argv)
     Log = fopen(TS98_LOG, "w");   /* NULL is fine; Emit copes */
 
     /*
-     * Test G: `T98PROBE <dst> <src> arp` injects an ARP request instead of an
-     * ICMP echo. Two layers instead of five, so the answer localizes.
+     * `T98PROBE <dst> <src> arp` injects an ARP request instead of an ICMP
+     * echo: two layers instead of five, so the answer localizes.
      */
     if (argc >= 4 && _stricmp(argv[3], "arp") == 0) {
         arpMode = 1;
