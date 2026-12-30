@@ -1,30 +1,11 @@
 /*
- * ts98min.c — minimal NDIS 5.0 VIRTUAL miniport for Windows 98 SE.
+ * ts98min.c — ts98 Virtual Network Adapter: an NDIS 5.0 VIRTUAL miniport.
  *
- * WHAT THIS IS FOR
- *
- * One question: can a root-enumerated VIRTUAL miniport indicate a received
- * frame UP to the OS stack on Windows 98 SE, from a context that is not an
- * interrupt DPC?
- *
- * The one comparable 9x reference (I217-LM_W98) indicates from its ISR/DPC on
- * real silicon; no proven root-enumerated virtual miniport answers the
- * question. This driver exists to find out.
- *
- * Everything else is deliberately absent: no hardware, no DMA, no interrupt,
- * no ring, no peer. There is one IOCTL that injects one canned Ethernet frame.
- * MiniportSend accepts and drops.
- *
- * IMPORT BUDGET
- *
- * Target is NDIS.SYS, plus exactly ONE NTOSKRNL import: IofCompleteRequest,
- * which IoCompleteRequest expands to and which is unavoidable if we complete
- * an IRP at all. A proven-loading 9x driver imports that same symbol, so the
- * shape is tolerated. Measure the real import table after the build rather
- * than trusting this comment.
- *
- * There is deliberately no CRT: w9xmem.c supplies memset/memcpy, and no
- * <string.h>/<wchar.h> function is called from here.
+ * Presents a full-size Ethernet NIC on Windows 98 SE / ME / 2000 with no
+ * hardware behind it: outbound frames arrive from the TS98 client through
+ * the TX delivery ring and are indicated up to the OS stack; inbound frames
+ * come back down through MiniportSend and are read out by the client.
+ * No hardware, no DMA, no interrupts.
  */
 
 #include <ndis.h>
@@ -387,8 +368,7 @@ typedef struct _TS98_TX_ENTRY {
                                                * chain, capped at TS98_TX_SNAP.
                                                * Was: first-buffer length only,
                                                * which read 14 for every frame
-                                               * the stack built -- docs/20
-                                               * 10.13 defect 5. */
+                                               * the stack built. */
     ULONG         Truncated;                  /* 1 if the real frame is longer
                                                * than what we hold, or the chain
                                                * was cut off / self-linked */
@@ -596,10 +576,9 @@ typedef struct _TS98_OID_DUMP {
  * Which NDIS exports are safe to reference is the whole question, so it is
  * settled from binaries rather than from headers — see Ts98CaptureSend, which
  * spells the read as `NdisQueryPacket` (a macro here, so no import) plus
- * `NdisQueryBuffer` (proven present on 9x: I217-LM_W98 calls it in a driver
- * that runs on 98 SE, §10.6u).
+ * `NdisQueryBuffer` (present on 9x).
  * `NdisGetFirstBufferFromPacket` is deliberately NOT used even though this DDK
- * would happily compile it: neither proven driver imports it, and a missing
+ * would happily compile it: proven-loading 9x drivers do not import it, and a
  * import on 9x means the driver does not load at all.
  *
  * A virtual miniport has to read the frames it is told to transmit — that is
@@ -618,8 +597,7 @@ static WCHAR Ts98DevNameBuf[]  = L"\\Device\\Ts98Miniport";
 static WCHAR Ts98SymNameBuf[]  = L"\\DosDevices\\Ts98Miniport";
 
 /*
- * Test D: the receive queue. The VMini sample (DDK src\network\ndis\netvmini)
- * and KB Q224784 both require that a VIRTUAL miniport - one with no hardware
+ * KB Q224784 requires that a VIRTUAL miniport - one with no hardware
  * interrupt for NDIS to raise - indicate received packets from a DPC, not from
  * the calling thread. We queue each injected frame and let the timer DPC
  * indicate it. Fixed slot array, no dynamic allocation in the inject path.
@@ -657,14 +635,14 @@ typedef struct _TS98_ADAPTER {
     /*
      * NdisMediaStateConnected / NdisMediaStateDisconnected. This is the value
      * OID_GEN_MEDIA_CONNECT_STATUS must return, so it is the enum and NOT a
-     * boolean - I217 stores and returns the same enum (i217/src/nic.h:78).
+     * boolean.
      */
     ULONG          MediaState;
     /*
      * Test F: the packet filter the bound protocol last set. Stored by
-     * SetInformation, reported by the OID query - VMini's comment
-     * (request.c:359ff) says the protocol sets this OID to "enable the
-     * miniport driver to indicate receive packets to that protocol".
+     * SetInformation, reported by the OID query - the protocol sets this OID
+     * to "enable the miniport driver to indicate receive packets to that
+     * protocol".
      * Zero until a protocol sets it.
      */
     ULONG          PacketFilter;
@@ -716,8 +694,7 @@ typedef struct _TS98_ADAPTER {
     /*
      * Test D: the receive-indication timer + queue. Its DPC is the ONLY place
      * frames are indicated upward, from DPC context (see Ts98RecvIndicateDpc).
-     * NdisInitializeTimer/NdisSetTimer/NdisCancelTimer - the VMini sample's
-     * exact API (miniport.c:316, sendrcv.c:425, miniport.c:436).
+     * NdisInitializeTimer/NdisSetTimer/NdisCancelTimer.
      */
     NDIS_TIMER     RecvTimer;
     /*
@@ -815,9 +792,9 @@ static USHORT Ts98Checksum(IN const unsigned char *p, IN UINT len)
 /* frame construction */
 
 /*
- * The FALLBACK station MAC -- not "our" address. i217 (info.c:215ff) documents
- * why a station address must not be zero: "if it is zero, replies come back
- * addressed to 00:00:00:00:00:00 and the RX filter drops them".
+ * The FALLBACK station MAC -- not "our" address. A station address must not
+ * be zero: if it is zero, replies come back addressed to 00:00:00:00:00:00
+ * and the RX filter drops them.
  *
  * TSH6 makes the station address PER ADAPTER (TS98_ADAPTER.StationMac), read
  * from the INF's NetworkAddress parameter during MiniportInitialize. Until
@@ -864,14 +841,14 @@ static const unsigned char *Ts98StationMac(VOID)
  *   Len == 6                the NT layout: six raw bytes.
  *   12..32 hex digits,      what Windows 9x keeps. Measured on the guest,
  *   separators optional     Class\Net\0005\NetworkAddress is the REG_SZ
- *                           "02-54-39-38-00-01" (docs/20 11). Whether the NDI
+ *                           "02-54-39-38-00-01". Whether the NDI
  *                           layer converts that to binary before a miniport
  *                           sees it is precisely what TS98_MAC_INFO exists to
  *                           find out, so both parse and the run says which
  *                           one happened.
  *
  * Rejected: a multicast address (bit 0 of byte 0 -- a station address cannot be
- * a group address) and all-zero (i217's warning above).
+ * a group address) and all-zero (the warning above).
  *
  * The locally-administered bit is NOT forced on. Our generated addresses carry
  * it already, and forcing it would silently corrupt a real registered address
@@ -1233,7 +1210,7 @@ static VOID Ts98BuildFrameV2(IN OUT unsigned char *f,
 
     /* --- per-mode addressing defaults, then any caller override ---
      *
-     * MEASURED (Test H sweep, docs/20 §10.12): an 0x0800 frame
+     * MEASURED (Test H sweep): an 0x0800 frame
      * whose ETHERNET destination is broadcast is discarded before IP input,
      * while the byte-identical frame addressed to our own unicast station MAC
      * is consumed and answered. Every IP variant except mode 2 was built with
@@ -1377,12 +1354,11 @@ static VOID Ts98BuildFrameV2(IN OUT unsigned char *f,
 
 /*
  * The receive-indication DPC. THIS is where frames go upward - from DPC
- * context, drained off the queue the inject path filled. The VMini sample
- * does exactly this (sendrcv.c: NICIndicateReceiveTimerDpc): for a virtual
+ * context, drained off the queue the inject path filled. For a virtual
  * miniport with no hardware interrupt, NDIS does not raise a DPC for you, so
  * you fire your own timer and indicate from it.
  *
- * Test E: the indication itself is now the VMini PACKET form -
+ * Test E: the indication itself is now the PACKET form -
  * NdisMIndicateReceivePacket on a real pooled NDIS_PACKET with a chained
  * buffer - instead of Test D's raw-buffer NdisMEthIndicateReceive, which
  * returned cleanly from DPC context (indicated +10) but never reached the
@@ -1481,9 +1457,8 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
 /*
  * Test D: no media-connect INDICATION in this build at all.
  *
- * The VMini virtual-miniport sample (DDK src\network\ndis\netvmini) never
- * calls NdisMIndicateStatus - it only answers the OID_GEN_MEDIA_CONNECT_STATUS
- * QUERY (request.c:350 -> NICGetMediaConnectStatus at :674). Link state lives
+ * This build never calls NdisMIndicateStatus - it only answers the
+ * OID_GEN_MEDIA_CONNECT_STATUS QUERY. Link state lives
  * entirely in QueryInformation, which answers "connected" from t=0 because
  * MiniportInitialize seeds MediaState.
  *
@@ -1509,7 +1484,7 @@ static VOID NTAPI Ts98RecvIndicateDpc(IN PVOID SystemSpecific1,
  * run past the entry.
  *
  * It walks the packet's WHOLE buffer chain, not just the first buffer. That is
- * the defect-5 fix from docs/20 10.13: a frame the stack builds keeps its IP
+ * the defect-5 fix: a frame the stack builds keeps its IP
  * header and payload in a second MDL, so a first-buffer-only capture could
  * never show an ICMP type no matter what the stack actually sent.
  */
@@ -1537,19 +1512,15 @@ static VOID Ts98CaptureSend(IN PTS98_ADAPTER A, IN PNDIS_PACKET Packet)
      * The obvious call is NdisGetFirstBufferFromPacket(). In THIS DDK it is a
      * real function inside the BINARY_COMPATIBLE branch (ndis.h:6329; the macro
      * spelling is on the far side of the #else at 6355), so calling it puts a
-     * NEW import in the .sys. Checked against the proven Win9x NDIS 5 driver
-     * we hold: I217-LM_W98 (a working Win98 SE miniport, GPL — read, not
-     * copied) never calls it.
+     * NEW import in the .sys. Proven-loading Win9x NDIS 5 drivers never call it.
      * An NDIS export that 98's NDIS does not provide does not fail politely:
-     * the driver simply will not load (skill §3, VxDLDR "can't find export").
+     * the driver simply will not load (VxDLDR "can't find export").
      * Trading one diagnostic ring for a driver that will not load is a bad trade.
      *
      * So use the two calls that ARE proven on 9x:
      *   NdisQueryPacket  — in this DDK a MACRO (ndis.h:6548) that reads
-     *                      Packet->Private.Head; it adds no import, and I217
-     *                      uses it in a driver that runs on 98 SE.
-     *   NdisQueryBuffer  — a genuine NDIS import, proven exportable on 9x
-     *                      (docs/20 §10.6u), so 98's NDIS provides it.
+     *                      Packet->Private.Head; it adds no import.
+     *   NdisQueryBuffer  — a genuine NDIS import, present on 9x.
      * Passing NULL for the three count outputs keeps the macro off its chain
      * walk (it only walks when a count or the total length is asked for), so
      * this adds exactly one import to the binary: NdisQueryBuffer.
@@ -1575,7 +1546,7 @@ static VOID Ts98CaptureSend(IN PTS98_ADAPTER A, IN PNDIS_PACKET Packet)
     E->Reserved  = 0;
 
     /*
-     * WALK THE BUFFER CHAIN -- the defect-5 fix (docs/20 10.13).
+     * WALK THE BUFFER CHAIN -- the defect-5 fix.
      *
      * Test I proved a frame the STACK builds arrives as an MDL chain: 14 bytes
      * of Ethernet header in buffer one, the IP header and ICMP payload in the
@@ -1619,7 +1590,7 @@ static VOID Ts98CaptureSend(IN PTS98_ADAPTER A, IN PNDIS_PACKET Packet)
             total += (ULONG)BufLen;
         } else {
             /* A zero-length or unmappable buffer is normal NDIS (trailer or
-             * padding) and I217 skips those the same way. Counted, not fatal. */
+             * padding). Counted, not fatal. */
             unmapped++;
         }
         buffers++;
@@ -1818,7 +1789,7 @@ static VOID Ts98TraceOid(IN PTS98_ADAPTER A,
  * still contains the caller's own INPUT when the input is larger than the
  * output. The caller read back a byte of its own request and called it a
  * success flag. Measured, not theorised: Test G's `queued=100` is ten copies
- * of 10.99.0.1's first byte. See docs/20 §10.10, corrected.
+ * of 10.99.0.1's first byte.
  *
  * If the caller offered no room, report 0 bytes and write nothing.
  */
@@ -1954,7 +1925,7 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                  * Test D: queue the frame; the DPC indicates it. Indicating
                  * directly from here - what every build before Test D did -
                  * returns cleanly but never reaches the bound protocol on 9x
-                 * (indicated +10 / sent +0, docs/20 10.6m).
+                 * (indicated +10 / sent +0).
                  *
                  * First free slot only: a full queue means the DPC has not
                  * drained, and dropping the newest frame is safer than
@@ -2147,7 +2118,7 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
             /*
              * TSH8: ARP takes the CANNED path, not the raw ring.
              *
-             * Hypothesis (docs/20 old 10.20): raw-injected frames are
+             * Hypothesis: raw-injected frames are
              * indicated at the buffer's ALLOCATED length when
              * NdisAdjustBufferLength is a no-op on 9x -- every raw frame
              * arrives as a 1536-byte indication. IP input tolerates that
@@ -2226,7 +2197,7 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
                  * protocols never return them), stamp the OOB header and
                  * status, chain the persistent buffer, set Queued LAST, and
                  * arm the receive timer from THIS context -- armed from
-                 * MiniportInitialize it never fires (docs/20 10.6n).
+                 * MiniportInitialize it never fires.
                  */
                 for (i = 0; i < TS98_RAW_SLOTS; i++) {
                     TS98_RAW_SLOT *R = &A->RawSlots[i];
@@ -2588,8 +2559,7 @@ NDIS_STATUS Ts98MiniportInitialize(
      * NOTE the parameter naming. ndis.h calls this fifth argument
      * MiniportAdapterContext, but it is what NdisMSetAttributesEx wants as
      * its MiniportAdapterHandle — every working NDIS 5 miniport passes it
-     * straight through. I217 names it MiniportAdapterHandle for the same
-     * reason. Trust the usage, not the header's name.
+     * straight through. Trust the usage, not the header's name.
      */
     A->AdapterHandle = AdapterHandle;
 
@@ -2598,7 +2568,7 @@ NDIS_STATUS Ts98MiniportInitialize(
      * honest answer for a virtual adapter with no cable. Seeding the enum
      * here means OID_GEN_MEDIA_CONNECT_STATUS says "connected" from t=0,
      * instead of the memset zero (which reads as NdisMediaStateDisconnected).
-     * The seed IS the link state: like the VMini sample, this build sends no
+     * The seed IS the link state: this build sends no
      * media-connect indication at all (see the link-state note above).
      */
     A->MediaState = NdisMediaStateConnected;
@@ -2660,9 +2630,8 @@ NDIS_STATUS Ts98MiniportInitialize(
     /*
      * Test D: initialize the receive-indication timer. NOT armed here - the
      * inject path fires it with NdisSetTimer(&A->RecvTimer, 0) when a frame
-     * is queued. NdisInitializeTimer (3-arg, NDIS_TIMER) is the VMini
-     * sample's exact call (miniport.c:316), NOT the NdisMInitializeTimer
-     * adapter-timer form this build no longer uses.
+     * is queued. NdisInitializeTimer (3-arg, NDIS_TIMER), NOT the
+     * NdisMInitializeTimer adapter-timer form this build no longer uses.
      *
      * No indication happens in Initialize itself (forbidden for a serialized
      * miniport - that is what killed build 1); initializing a timer is setup,
@@ -2673,7 +2642,7 @@ NDIS_STATUS Ts98MiniportInitialize(
                         (PVOID)A);
 
     /*
-     * Test E: the VMini packet form needs two pools.
+     * Test E: the packet form needs two pools.
      *
      * RecvPacketPool: packet descriptors with room for the OOB
      * header/status the protocols read - PROTOCOL_RESERVED_SIZE_IN_PACKET
@@ -2825,7 +2794,7 @@ NDIS_STATUS Ts98MiniportInitialize(
  *
  * This handler used to re-announce the link here. It no longer does: the
  * previous build indicated status from Initialize, Reconfigure and Halt, and
- * the guest died at the next boot (docs/20 10.6k). Test D sends no status
+ * the guest died at the next boot. Test D sends no status
  * indication at all - link state lives in QueryInformation only (see the
  * link-state note). The OID path still answers "connected" honestly at any
  * point in the lifecycle, which is what a reconfiguring stack actually
@@ -2868,10 +2837,9 @@ VOID Ts98MiniportHalt(IN NDIS_HANDLE MiniportAdapterContext)
 
     /*
      * Test D: cancel the receive timer FIRST - NdisCancelTimer with the
-     * cancelled-flag out-param, the sample's own pattern (miniport.c:436) -
-     * so its DPC can never fire against freed memory. No NdisMIndicateStatus
-     * here either - forbidden in Halt for serialized AND deserialized
-     * miniports (docs/20 10.6k).
+     * cancelled-flag out-param - so its DPC can never fire against freed
+     * memory. No NdisMIndicateStatus here either - forbidden in Halt for
+     * serialized AND deserialized miniports.
      */
     {
         BOOLEAN bCancelled;
@@ -3041,9 +3009,7 @@ NDIS_STATUS Ts98MiniportSend(IN NDIS_HANDLE MiniportAdapterContext,
 
 /*
  * Test F: the OID set this driver answers with real values, and in which
- * order. Mirrors the honest-answer set of both references - i217
- * (info.c:15ff, the field-proven 9x miniport) and the DDK's VMini sample
- * (request.c:30ff). Everything NOT in this list keeps the Test B lie.
+ * order. Everything NOT in this list keeps the Test B lie.
  */
 static const NDIS_OID Ts98SupportedOids[] = {
     OID_GEN_SUPPORTED_LIST,
@@ -3086,23 +3052,18 @@ static const NDIS_OID Ts98SupportedOids[] = {
  * lie (SUCCESS + 0 bytes). That is safe to boot with - the crash ladder
  * proved NOT_SUPPORTED is what kills the guest - but it means every layer
  * that consults the miniport (binding, filtering, indication setup) gets
- * empty or zero where a real NIC provides values. Both references answer
- * honestly and completely:
- *
- *   - i217 (info.c): SUPPORTED_LIST array, HARDWARE_STATUS=Ready,
- *     MEDIA=NdisMedium802_3, the station MAC (with the documented warning
- *     that a zero MAC breaks the stack's RX filtering), LOOKAHEAD/BLOCK
- *     sizes, and it STORES the protocol's packet filter (info.c:352).
- *   - VMini (request.c): the same shape, plus the comment that the protocol
- *     sets OID_GEN_CURRENT_PACKET_FILTER to "enable the miniport driver to
- *     indicate receive packets to that protocol".
+ * empty or zero where a real NIC provides values. This driver answers
+ * honestly and completely: a SUPPORTED_LIST array, HARDWARE_STATUS=Ready,
+ * MEDIA=NdisMedium802_3, the station MAC (a zero MAC breaks the stack's RX
+ * filtering), LOOKAHEAD/BLOCK sizes, and a STORED packet filter -- the
+ * protocol sets OID_GEN_CURRENT_PACKET_FILTER so the miniport will indicate
+ * receive packets to it.
  *
  * Test F therefore stores and reports the filter, answers the station MAC
  * with the frame's own source MAC (Ts98StationMac()), and fills in the rest of
  * the set with defensible values. OIDs OUTSIDE this list keep the lie -
- * NOT_SUPPORTED for them crashed the guest at boot in three builds
- * (docs/20 10.6l), and VMini's own NOT_SUPPORTED default is not portable
- * to this 9x wrapper.
+ * NOT_SUPPORTED for them crashed the guest at boot in three builds, and a
+ * NOT_SUPPORTED default is not portable to this 9x wrapper.
  */
 NDIS_STATUS Ts98MiniportQueryInformation(
     IN  NDIS_HANDLE MiniportAdapterContext,
@@ -3170,10 +3131,8 @@ NDIS_STATUS Ts98MiniportQueryInformation(
     case OID_GEN_TRANSMIT_BLOCK_SIZE:
     case OID_GEN_RECEIVE_BLOCK_SIZE:
         /*
-         * i217 answers these with MAXIMUM_FRAME_SIZE minus the Ethernet
-         * header; VMini's comment says a packet-form driver should give the
-         * maximum total packet size excluding the header. Same idea: the
-         * MTU we advertise.
+         * A packet-form driver gives the maximum total packet size
+         * excluding the Ethernet header: the MTU we advertise.
          */
         Value   = TS98_MTU;
         pInfo   = &Value;
@@ -3188,7 +3147,7 @@ NDIS_STATUS Ts98MiniportQueryInformation(
         break;
 
     case OID_GEN_LINK_SPEED:
-        Value   = 1000000;   /* 100-bps units - VMini's NIC_LINK_SPEED */
+        Value   = 1000000;   /* 100-bps units */
         pInfo   = &Value;
         CopyLen = sizeof(Value);
         break;
@@ -3254,7 +3213,7 @@ NDIS_STATUS Ts98MiniportQueryInformation(
         /*
          * TEST B: the known-good driver's behavior - SUCCESS with zero bytes
          * written. NOT_SUPPORTED here crashed the guest at every boot across
-         * three builds (docs/20 10.6l). The 9x wrapper does not tolerate it.
+         * three builds. The 9x wrapper does not tolerate it.
          * BytesWritten was set to 0 at the top of the function; leave it.
          */
         return NDIS_STATUS_SUCCESS;
@@ -3281,10 +3240,9 @@ NDIS_STATUS Ts98MiniportQueryInformation(
  * (ndis.h:9412). Passing ULONG here is a real stack-corruption bug, not a
  * cosmetic mismatch — NDIS writes through a pointer we never gave it.
  *
- * Test F: the packet filter is now STORED, not swallowed. VMini's comment
- * (request.c:359ff): the protocol sets this OID to "enable the miniport
- * driver to indicate receive packets to that protocol". i217 stores it too
- * (info.c:352). Every build through Test E accepted the set and kept
+ * Test F: the packet filter is now STORED, not swallowed. The protocol sets
+ * this OID so the miniport will indicate receive packets to it. Every build
+ * through Test E accepted the set and kept
  * nothing, then answered the query with the zero-byte lie - if the 9x
  * wrapper consults that state, we were telling it "indicate nothing".
  *

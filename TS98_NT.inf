@@ -1,13 +1,10 @@
 ; ts98 Virtual Network Adapter for Windows 2000 / XP / Server 2003
 ;
-; NT-shaped sibling of TS98_9X.inf (the 98 SE / ME INF, which stays as it was).
-; Modelled on the Win2003 DDK's netvmini.inf (root-enumerated virtual
-; miniport): root\ hardware ID, Ndi\Interfaces ndis5, %12% ServiceBinary,
-; BusNumber. No DevLoader/DeviceVxDs/DefUpper/DefLower -- those are 9x keys
-; and "are not supported for INF files that will be used on Windows 2000 and
-; later" (archived WDK, Specifying Binding Interfaces).
-;
-; Copyright (c) ts98. All Rights Reserved.
+; NT-shaped sibling of TS98_9X.inf (the 98 SE / ME INF). Root-enumerated
+; virtual miniport: root\ hardware ID, Ndi\Interfaces ndis5, %12%
+; ServiceBinary, BusNumber. No DevLoader/DeviceVxDs/DefUpper/DefLower -- those
+; are 9x keys and "are not supported for INF files that will be used on
+; Windows 2000 and later" (archived WDK, Specifying Binding Interfaces).
 
 [Version]
 Signature           = "$Windows NT$"
@@ -31,8 +28,8 @@ TS98MIN.SYS         = 1,,
 
 ;-------------------------------------------------------------------------------
 ; Root-enumerated virtual miniport -- the devnode NDIS attaches an FDO to.
-; (netvmini.inf and ndiswdm.inf both enumerate as root\<Name>; a bare hardware
-; ID gives NDIS no stack, which is the measured code 10 with the 9x INF.)
+; (a bare hardware ID gives NDIS no stack -- the measured code 10 seen with
+; the 9x INF; the root\ enumeration is what NDIS needs)
 ;-------------------------------------------------------------------------------
 [Ts98]
 %Ts98.DeviceDesc%   = Ts98.ndi, root\Ts98Miniport

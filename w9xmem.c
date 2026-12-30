@@ -6,11 +6,9 @@
  * RtlZeroMemory / RtlCopyMemory expand to memset / memcpy, and the compiler
  * emits real calls to them. With no CRT those calls would be unresolved.
  *
- * The alternative — importing them from NTOSKRNL.EXE — is known to work on 98
- * (a proven-loading 9x driver does exactly that), but the stricter target is
- * better: a .sys built from I217 imports NOTHING from NTOSKRNL or HAL, and
- * every NT import is a reason NTKERN can refuse the driver. Keep the import
- * table at NDIS.SYS only.
+ * The alternative — importing them from NTOSKRNL.EXE — is known to work on 98,
+ * but the stricter target is better: every NT import is a reason NTKERN can
+ * refuse the driver. Keep the import table at NDIS.SYS only.
  *
  * #pragma function makes VC6 emit a call to OUR definition rather than
  * substituting its own intrinsic. __cdecl because the compiler emits cdecl

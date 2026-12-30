@@ -2,8 +2,6 @@
 
 The **ts98 virtual network adapter** — an NDIS 5.0 miniport that makes a Windows 98 SE / ME / 2000 machine look like it has a real NIC, so the TS98 Tailscale client can run a tailnet over it. One driver binary serves every supported OS; each platform installs from its own INF. Game-verified: *Age of Empires II* over a real tailnet.
 
-Provenance: every file in this tree is ours, written from the documented DDK INF/driver formats — no third-party code.
-
 ## Features
 
 - Full-size Ethernet in both directions, up to 1500-byte-MTU frames — game-verified (*Age of Empires II* over a real tailnet).

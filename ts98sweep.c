@@ -478,8 +478,8 @@ static unsigned short Checksum16(const unsigned char *p, int len)
  * Must match ts98min.c's Ts98MacAddr / Ts98PeerMac.
  *
  * The destination is OUR MAC, deliberately and specifically: a frame carrying
- * a unicast IP destination but broadcast at L2 is discarded before IP input
- * (docs/20 10.12). That single fact accounted for every Test A-G "sent +0".
+ * a unicast IP destination but broadcast at L2 is discarded before IP input.
+ * That single fact accounted for every Test A-G "sent +0".
  */
 static unsigned char RtOurMac[6]  = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x01 };
 static const unsigned char RtPeerMac[6] = { 0x02, 0x54, 0x39, 0x38, 0x00, 0x02 };
@@ -551,7 +551,7 @@ static int BuildArpReplyDst(unsigned char *f, const unsigned char peerIp[4],
      * proved does populate 98's ARP cache: ts98min.c sets dm = Ts98BcastMac
      * for every ARP mode (line ~972), so the canned frame arrives broadcast
      * and ours arrived unicast to our own MAC. Real ARP replies are unicast,
-     * so the raw choice is the theoretically correct one -- but docs/20 10.12
+     * so the raw choice is the theoretically correct one -- but measurement
      * already caught this stack making an L2-destination rule that the theory
      * did not predict (a unicast-IP frame broadcast at L2 is dropped before IP
      * input), so this is measured, not argued.
@@ -972,8 +972,7 @@ int main(int argc, char **argv)
             useCapture = 0;
         } else if (_stricmp(argv[i], "pull") == 0) {
             /*
-             * PULL MODE -- the phase-2 instrument (docs/20 10.15 "what is
-             * left", item 1).
+             * PULL MODE -- the phase-2 instrument.
              *
              * Everything measured so far read frames out of the DIAGNOSTIC
              * ring: whole-ring dumps, 64-byte snapshots, no cursor. That is
@@ -1002,7 +1001,7 @@ int main(int argc, char **argv)
             rtMode = 1;
         } else if (_stricmp(argv[i], "peek") == 0) {
             /*
-             * PEEK MODE -- the rung 8 instrument (docs/20 10.14 "next").
+             * PEEK MODE -- the rung 8 instrument.
              *
              * Everything proven so far is the stack answering a datagram that
              * ARRIVED from outside. A game sends from a LOCAL socket, which

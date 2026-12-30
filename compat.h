@@ -1,7 +1,7 @@
 /*
  * compat.h — the minimum VC6 + Windows DDK needs that it does not have.
  *
- * Written for ts98, not copied. The reason this file exists at all: the DDK
+ * The reason this file exists at all: the DDK
  * headers are full of SAL annotations and keywords that postdate VC6 by a
  * decade, and VC6 chokes on them. Force-include this with /FI.
  */

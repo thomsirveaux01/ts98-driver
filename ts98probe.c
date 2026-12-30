@@ -3,7 +3,7 @@
  *
  * The question the whole driver thread exists for. Loading the driver,
  * initialising the miniport and running the dispatch handler are all proven
- * now (docs/20 sec.10.6f). What is NOT proven is delivery: whether the OS stack
+ * now. What is NOT proven is delivery: whether the OS stack
  * actually receives the frame.
  *
  * Counting our own calls cannot answer that -- it only re-measures that we

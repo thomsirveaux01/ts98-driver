@@ -2,9 +2,7 @@
 ; TS98_9X.inf -- ts98 Virtual Network Adapter (NDIS 5.0 miniport)
 ; Windows 98 Second Edition / Windows Millennium Edition
 ;
-; Written from the documented 9x INF format: the Windows 98 DDK samples
-; (VPACKET.INF, BULKUSB.INF) and Microsoft's own NetClass INFs shipped
-; with 98 SE. $CHICAGO$ signature, 9x AddReg field style (4th field is
+; 9x INF format: $CHICAGO$ signature, 9x AddReg field style (4th field is
 ; flags, not a data type).
 ;
 ; [SourceDisksNames] declares the driver disk with a disk ID and NO
