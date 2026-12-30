@@ -18,7 +18,7 @@ Signature       = "$CHICAGO$"
 Class           = Net
 ClassGUID       = {4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider        = %Ts98%
-DriverVer       = 12/29/2026, 1.0.0.1
+DriverVer       = 12/29/2026, 1.0.0.3
 
 [Manufacturer]
 %Ts98%                          = Ts98
@@ -48,7 +48,7 @@ HKR,,DevLoader,,*ndis
 HKR,,DeviceVxDs,,"TS98MIN.SYS"
 HKR,,MatchingDeviceId,,"tsvirtualadadapter"
 HKR,,EnumPropPages,,"netdi.dll,EnumPropPages"
-HKR,,DriverVersion,,"1.0.0.1"
+HKR,,DriverVersion,,"1.0.0.3"
 HKR,,MediaType,0,1
 HKR,,AdapterType,0,5
 HKR,,BusType,0,5

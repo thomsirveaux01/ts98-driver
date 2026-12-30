@@ -18,7 +18,7 @@ Provider            = %CompanyName%
 ; ranks by date+rank). Bump it with every .sys change so an in-place upgrade
 ; is confirmable on the Driver tab. The date half is IGNORED for unsigned
 ; drivers on W2K (assigned 00/00/0000) -- "Not available" there is expected.
-DriverVer           = 12/29/2026,1.0.0.2
+DriverVer           = 12/29/2026,1.0.0.3
 
 [Manufacturer]
 %CompanyName%       = Ts98

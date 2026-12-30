@@ -159,6 +159,15 @@
 #define TS98_IOC_READ_FRAME \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x815, METHOD_BUFFERED, FILE_ANY_ACCESS)
 /*
+ * g98#143: the delivery ring, drained in bulk. Input: ULONG MaxCount (0 or
+ * >TS98_TXQ clamps to TS98_TXQ). Output: ULONG Count, then Count
+ * TS98_FRAME_OUT entries — same per-entry contract as READ_FRAME, so the
+ * per-frame ioctl cost amortizes over a burst. Older drivers answer
+ * STATUS_INVALID_DEVICE_REQUEST, which the client reads as "not supported".
+ */
+#define TS98_IOC_READ_FRAME_BATCH \
+        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x821, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/*
  * TSH5 -- the INBOUND direction at real size.
  *
  * Everything before this could only inject a CANNED frame: TS98_FRAME_LEN is
@@ -404,12 +413,13 @@ typedef struct _TS98_RING_DUMP {
  * that struct into a buffered IOCTL; a second ring leaves the proven path
  * byte-for-byte alone.
  *
- * TS98_TXQ_FRAME 1536 covers 14 + 1500 rounded up; 32 slots (~49 KB of the
+ * TS98_TXQ_FRAME 1536 covers 14 + 1500 rounded up; 64 slots (~99 KB of the
  * adapter block) absorbs game-scale bursts — at 8 slots a real AoE session
  * dropped ~14% of outbound frames (TxqDrops), which stay counted at any
- * depth, so a full ring is still visible.
+ * depth, so a full ring is still visible. g98#143: 32 -> 64 (~99 KB) —
+ * measured ~2-3% txqDrops at 32 under load; the cliff moves, not removed.
  */
-#define TS98_TXQ         32
+#define TS98_TXQ         64
 #define TS98_TXQ_FRAME   1536
 
 typedef struct _TS98_TXQ_SLOT {
@@ -1825,6 +1835,72 @@ static VOID Ts98WriteUlong(IN PIRP Irp,
     }
 }
 
+/*
+ * g98#143: the delivery-ring extraction, shared by READ_FRAME and
+ * READ_FRAME_BATCH so the proven single-frame path and the bulk path cannot
+ * drift. F is pre-zeroed by the caller; returns TRUE when a frame was handed
+ * over (F->Seq != 0), FALSE for "empty right now" or "mid-write".
+ */
+static BOOLEAN Ts98TxqDeliverOne(PTS98_ADAPTER A, PTS98_FRAME_OUT F)
+{
+    ULONG          want, seq, tries;
+    PTS98_TXQ_SLOT S;
+
+    F->TxTotal   = A->TxTotal;
+    F->Delivered = A->TxqDelivered;
+    F->Drops     = A->TxqDrops;
+
+    for (tries = 0; tries < 4; tries++) {
+        want = A->TxqDeliver;
+        if (want == 0) {
+            want = 1;               /* first frame is Seq 1 */
+        }
+        if (want > A->TxTotal) {
+            return FALSE;           /* nothing sent yet */
+        }
+        S  = &A->TxQ[want % (ULONG)TS98_TXQ];
+        seq = S->Seq;
+        if (seq == 0) {
+            return FALSE;           /* mid-write; poll again */
+        }
+        if (seq != want) {
+            /*
+             * The frame we wanted is gone -- the producer wrapped
+             * the ring before anyone asked for it. Skip forward and
+             * account for it, rather than silently resynchronising.
+             */
+            if (seq > want) {
+                F->Gap += seq - want;
+                A->TxqDeliver = seq;
+            } else {
+                /* seq behind us after a wrap: jump past everything */
+                F->Gap += A->TxTotal - want + 1;
+                A->TxqDeliver = A->TxTotal + 1;
+            }
+            continue;
+        }
+
+        F->Len = S->Len;
+        if (F->Len > (ULONG)TS98_TXQ_FRAME) {
+            F->Len = (ULONG)TS98_TXQ_FRAME;
+        }
+        memcpy(F->Data, S->Data, F->Len);
+
+        if (S->Seq != seq) {
+            /* Producer rewrote it mid-copy: the bytes are junk. */
+            F->Len = 0;
+            continue;
+        }
+
+        F->Seq       = seq;
+        F->Truncated = S->Truncated;
+        A->TxqDeliver    = want + 1;
+        A->TxqDelivered++;
+        return TRUE;
+    }
+    return FALSE;
+}
+
 /* the control device — on-demand, non-DPC, and needed anyway later */
 
 static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
@@ -2359,8 +2435,6 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
             ULONG            OutLen = Stack->Parameters.DeviceIoControl.OutputBufferLength;
             PTS98_FRAME_OUT  F      = (PTS98_FRAME_OUT)Irp->AssociatedIrp.SystemBuffer;
             PTS98_ADAPTER    A      = Ts98CurrentAdapter;
-            ULONG            want, seq, tries;
-            PTS98_TXQ_SLOT   S;
 
             if (F == NULL || OutLen < sizeof(TS98_FRAME_OUT)) {
                 Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
@@ -2369,62 +2443,47 @@ static NTSTATUS Ts98DispatchHandler(IN PDEVICE_OBJECT DeviceObject,
             memset(F, 0, sizeof(*F));
 
             if (A != NULL) {
-                F->TxTotal   = A->TxTotal;
-                F->Delivered = A->TxqDelivered;
-                F->Drops     = A->TxqDrops;
-
-                for (tries = 0; tries < 4; tries++) {
-                    want = A->TxqDeliver;
-                    if (want == 0) {
-                        want = 1;               /* first frame is Seq 1 */
-                    }
-                    if (want > A->TxTotal) {
-                        F->Seq = 0;             /* nothing sent yet */
-                        break;
-                    }
-                    S  = &A->TxQ[want % (ULONG)TS98_TXQ];
-                    seq = S->Seq;
-                    if (seq == 0) {
-                        F->Seq = 0;             /* mid-write; poll again */
-                        break;
-                    }
-                    if (seq != want) {
-                        /*
-                         * The frame we wanted is gone -- the producer wrapped
-                         * the ring before anyone asked for it. Skip forward and
-                         * account for it, rather than silently resynchronising.
-                         */
-                        if (seq > want) {
-                            F->Gap += seq - want;
-                            A->TxqDeliver = seq;
-                        } else {
-                            /* seq behind us after a wrap: jump past everything */
-                            F->Gap += A->TxTotal - want + 1;
-                            A->TxqDeliver = A->TxTotal + 1;
-                        }
-                        continue;
-                    }
-
-                    F->Len = S->Len;
-                    if (F->Len > (ULONG)TS98_TXQ_FRAME) {
-                        F->Len = (ULONG)TS98_TXQ_FRAME;
-                    }
-                    memcpy(F->Data, S->Data, F->Len);
-
-                    if (S->Seq != seq) {
-                        /* Producer rewrote it mid-copy: the bytes are junk. */
-                        F->Len = 0;
-                        continue;
-                    }
-
-                    F->Seq       = seq;
-                    F->Truncated = S->Truncated;
-                    A->TxqDeliver    = want + 1;
-                    A->TxqDelivered++;
-                    break;
-                }
+                Ts98TxqDeliverOne(A, F);
             }
             Irp->IoStatus.Information = sizeof(TS98_FRAME_OUT);
+            Irp->IoStatus.Status      = STATUS_SUCCESS;
+
+        } else if (Code == TS98_IOC_READ_FRAME_BATCH) {
+            ULONG          InLen    = Stack->Parameters.DeviceIoControl.InputBufferLength;
+            ULONG          OutLen   = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+            PUCHAR         Buf      = (PUCHAR)Irp->AssociatedIrp.SystemBuffer;
+            PTS98_ADAPTER  A        = Ts98CurrentAdapter;
+            ULONG          maxCount, count = 0, slot;
+            PTS98_FRAME_OUT F;
+
+            if (Buf == NULL || InLen < sizeof(ULONG)) {
+                Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            if (OutLen < sizeof(ULONG)) {
+                Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            maxCount = *(PULONG)Buf;
+            if (maxCount == 0 || maxCount > (ULONG)TS98_TXQ) {
+                maxCount = (ULONG)TS98_TXQ;
+            }
+            memset(Buf, 0, OutLen);
+            if (A != NULL) {
+                while (count < maxCount) {
+                    slot = (ULONG)sizeof(ULONG) + count * (ULONG)sizeof(TS98_FRAME_OUT);
+                    if (slot + (ULONG)sizeof(TS98_FRAME_OUT) > OutLen) {
+                        break;              /* caller's buffer ran out */
+                    }
+                    F = (PTS98_FRAME_OUT)(Buf + slot);
+                    if (!Ts98TxqDeliverOne(A, F)) {
+                        break;
+                    }
+                    count++;
+                }
+            }
+            *(PULONG)Buf = count;
+            Irp->IoStatus.Information = (ULONG)sizeof(ULONG) + count * (ULONG)sizeof(TS98_FRAME_OUT);
             Irp->IoStatus.Status      = STATUS_SUCCESS;
 
         } else if (Code == TS98_IOC_READ_OIDLOG) {
