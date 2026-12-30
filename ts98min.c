@@ -25,101 +25,34 @@
                                    METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define TS98_IOC_STATS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, \
                                    METHOD_BUFFERED, FILE_ANY_ACCESS)
-/*
- * Test G: inject an ARP REQUEST instead of an ICMP echo. Same input struct,
- * same queue, same DPC, same packet form - only the frame differs.
- *
- * WHY. Tests A-F injected an ICMP echo request and waited for an echo reply.
- * That asks the 9x stack to survive the whole path - link input, IP input,
- * route lookup, ARP for the source, ICMP reply - and every one of those steps
- * can drop the frame silently. "indicated +10 / sent +0" therefore does not
- * localize the failure: it is equally consistent with "the protocol never got
- * the frame" and with "the protocol got it and disliked the payload."
- *
- * An ARP request for our own address needs exactly TWO layers: the frame must
- * reach ARP, and ARP must answer. The answer comes straight back down
- * SendHandler. So this is the discriminator:
- *   sent +N  -> frames DO cross the NDIS/protocol boundary; the ICMP payload
- *               or a higher layer is what we had wrong.
- *   sent +0  -> nothing crosses the boundary at all, and no payload change
- *               will ever fix it. That is the platform answer, measured.
- */
+/* ARP-request injection is the two-layer discriminator: the frame only has to
+ * reach ARP and ARP has to answer, so "sent +0" localizes a failure to the
+ * NDIS boundary itself -- an ICMP echo needs the whole stack path and cannot. */
 #define TS98_IOC_INJECT_ARP \
                           CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, \
                                    METHOD_BUFFERED, FILE_ANY_ACCESS)
 
-/* TEST H — instrumentation and variant injection: an OID trace (is TCP/IP
- * talking to us or only ARP?), an optional 64-byte transmit capture enabled
- * by IOCTL (reading a protocol's send buffer at DISPATCH is the one new
- * kernel behaviour here), and a parameterised frame builder so one guest
- * run tests a matrix of frame shapes. If the ARP control stops passing,
- * every other reading from this build is void — the probe gates on that. */
+/* Instrumentation build: an OID trace (is TCP/IP talking to us or only ARP?),
+ * an optional 64-byte transmit capture enabled by IOCTL, and a parameterised
+ * frame builder so one guest run tests a matrix of frame shapes. The probe
+ * gates every reading on the ARP control passing. */
 
 /* The probe refuses to trust a driver whose tag it did not ask for. */
 /* MUST be bumped together with TS98_BUILD_TAG in ts98sweep.c -- the probe
  * aborts on a mismatch, and a bump made only here once caused the
  * first TSH4 pull run to be thrown away as "INVALID". */
 #define TS98_BUILD_TAG    0x54534839ul      /* 'T' 'S' 'H' '9' */
-/*
- * TSH7 = TSH6 minus ONE call, and that call was a double free.
- *
- * TSH6 read the per-adapter MAC and then did, in this order:
- *
- *      NdisFreeMemory(Addr, 0, 0);     <- ours: frees the MAC buffer
- *      NdisCloseConfiguration(Cfg);    <- NDIS frees the SAME buffer
- *
- * That buffer was never ours to free. MS Learn, NdisReadNetworkAddress remarks:
- * "The storage that NDIS allocates for such an address remains valid until the
- * miniport driver calls the NdisCloseConfiguration function, which frees the
- * memory."
- * (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisreadnetworkaddress)
- * and NdisCloseConfiguration: "This function frees any temporary storage
- * allocated in calls to other Ndis_Xxx functions that required the returned
- * ConfigurationHandle as a parameter."
- * (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndiscloseconfiguration)
- * So we freed an NDIS-owned pool block and then had NDIS free it again.
- *
- * This is the leading candidate for the Windows protection error at boot that
- * TSH6 produced on the Win98 guest: a corrupted pool free-list faults
- * inside the allocator during init/bind, and a fault there on 9x is a WPE, not
- * a stop screen. It fits the A/B too -- TSH5 has no configuration read, so it
- * has nothing to double-free, and the same TSH5 .sys installed on the same
- * guest without a WPE. The three imports it added are all on the Win98SE
- * supported list (NdisOpenConfiguration, NdisReadNetworkAddress,
- * NdisCloseConfiguration), so this was never an unresolved-import failure:
- * https://community.osr.com/t/ndis-binary-compatibility-on-windows-98-and-windows-2000/9113
- *
- * Nothing else changed. The MAC feature is intact: the bytes we keep are
- * COPIES taken into A->MacRaw / A->StationMac before the close, so dropping our
- * free loses no data and leaks nothing -- NDIS was already going to free it.
- * The import set is deliberately UNCHANGED (NdisFreeMemory is still imported,
- * for the adapter block freed in the halt path), so the 28-name gate must pass
- * with no delta against TSH6.
- */
+/* The NdisReadNetworkAddress buffer is NDIS-owned: NdisCloseConfiguration
+ * frees it, so never NdisFreeMemory it -- a double free corrupts the pool
+ * free-list, which on 9x faults as a boot-time protection error. We keep
+ * COPIES into A->MacRaw / A->StationMac before the close, so nothing is lost.
+ * https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisreadnetworkaddress
+ * https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndiscloseconfiguration */
 
-/*
- * TSH4 = TSH3 + a full-frame DELIVERY ring and one IOCTL to read it
- * incrementally (TS98_IOC_READ_FRAME). That is the read side of a tunnel: a
- * user process can now pull the frames the OS stack sent, complete and in
- * order, and can tell when one was lost.
- *
- * It is ADDITIVE by design. The TSH3 diagnostic ring, its 64-byte snapshots and
- * READ_RING are untouched, so every Test H/J/K reading still reproduces; the
- * new ring is filled by a second copy of the already-proven MDL walk, and it
- * is only written when capture is on, exactly like the diagnostic ring.
- *
- * No NDIS export was added -- same calls, one more copy -- so the import-set
- * gate (24 names, byte-identical to TSH1/TSH2/TSH3) still has to pass. If this
- * build's imports differ, something here was not free.
- */
-
-/*
- * TSH3 = TSH2 + the defect-5 buffer-chain walk in Ts98CaptureSend, so a frame
- * the stack builds reports the contiguous bytes we actually hold instead of
- * 14. No NDIS export was added: NdisGetNextBuffer is a macro in this DDK.
- * The import-set gate is what proves that claim -- if this build's imports
- * differ from TSH1/TSH2's 24 names, the chain walk did not come free.
- */
+/* The delivery ring (TS98_IOC_READ_FRAME) is the tunnel's read side: complete
+ * inbound frames, one per call, with a sequence number so the client can tell
+ * when one was lost. It is a second ring, filled by a copy of the MDL walk and
+ * written only when capture is on, so the diagnostic ring is untouched. */
 
 #define TS98_IOC_INJECT_V2 \
         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x80B, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -555,38 +488,15 @@ typedef struct _TS98_OID_DUMP {
     TS98_OID_ENTRY  E[TS98_OIDLOG];
 } TS98_OID_DUMP, *PTS98_OID_DUMP;
 
-/*
- * WHY THE ROUND TRIP WAS COUNTERS, AND WHY TEST H REPLACES THAT WITH BYTES.
- *
- * "Did the frame reach the stack?" is answered by watching for the stack's
- * REPLY arriving back down SendHandler, not by counting our own calls — a
- * counter of calls only re-measures that we called. Tests A-F had to make do
- * with counts, and counts leave the confound that the OS transmits for its own
- * reasons, so those probes measure an IDLE window first and only trust a delta
- * against it. That differential is what made Test G's `sent +10` mean
- * something, and it stays in place.
- *
- * The old note here claimed reading the packet "would need the MDL-based
- * NdisQueryBufferSafe form, which is an NT concept on a platform with no
- * MDLs". **That was wrong, and Test H corrects it.** `NdisQueryBufferSafe` is
- * indeed the NT-only macro; plain `NdisQueryBuffer` is an ordinary prototype
- * inside the `#if BINARY_COMPATIBLE` branch (ndis.h:6291–6355) and the macro
- * spelling appears only after the `#else` at 6355.
- *
- * Which NDIS exports are safe to reference is the whole question, so it is
- * settled from binaries rather than from headers — see Ts98CaptureSend, which
- * spells the read as `NdisQueryPacket` (a macro here, so no import) plus
- * `NdisQueryBuffer` (present on 9x).
- * `NdisGetFirstBufferFromPacket` is deliberately NOT used even though this DDK
- * would happily compile it: proven-loading 9x drivers do not import it, and a
- * import on 9x means the driver does not load at all.
- *
- * A virtual miniport has to read the frames it is told to transmit — that is
- * what transmitting means — so this is an ordinary thing for us to do.
- *
- * Capture is still OFF unless the probe turns it on, so a run that does not
- * want to take the risk of it need not.
- */
+/* Reading back what we transmitted is ordinary for a virtual miniport -- that
+ * is what transmitting means. Two constraints settled from binaries, not
+ * headers: `NdisQueryBuffer` (plain prototype in the BINARY_COMPATIBLE branch,
+ * ndis.h) is safe on 9x where `NdisQueryBufferSafe` is an NT-only macro, and
+ * `NdisGetFirstBufferFromPacket` is deliberately NOT imported -- proven-loading
+ * 9x drivers do not import it, and an import there means the driver does not
+ * load at all. Round-trip measurement watches for the stack's REPLY back down
+ * SendHandler, never our own call counts. Capture stays off unless a probe
+ * turns it on. */
 
 /*
  * Device names live in static buffers so the UNICODE_STRING lengths are
@@ -1633,38 +1543,20 @@ static VOID Ts98CaptureSend(IN PTS98_ADAPTER A, IN PNDIS_PACKET Packet)
     A->SendCaptureCount++;
 }
 
-/*
- * PHASE 2 (TSH4): copy the SAME frame, in full, into the delivery ring so a
- * user process can read it. Called straight after Ts98CaptureSend, from
- * MiniportSend, so at DISPATCH_LEVEL on a buffer the protocol owns.
+/* Copy the SAME frame, in full, into the delivery ring for a user process to
+ * read. A SECOND walk of the buffer chain rather than a merge into the first:
+ * an off-by-one at DISPATCH_LEVEL is a machine that does not boot, so the new
+ * risk stays inside the new function copying proven code; the chain is two MDLs
+ * for a stack-built frame, so the extra walk costs nothing measurable.
  *
- * This is a SECOND walk of the same buffer chain rather than a merge into the
- * first one. Deliberate: Ts98CaptureSend is proven on the guest (Tests J and
- * K ran on it) and a chain walk is exactly the kind of code where an
- * off-by-one at DISPATCH_LEVEL is a machine that does not boot. Copying proven
- * code into a new function keeps the new risk inside the new function. The
- * chain is two MDLs for a stack-built frame, so the extra walk costs nothing
- * measurable on a 300 MHz box at our frame rates.
- *
- * SYNCHRONISATION, and why there is no lock. Single producer (this function,
- * always the same thread at DISPATCH), single consumer (READ_FRAME at
- * PASSIVE). The slot's Seq field is the whole protocol:
- *
+ * No lock: single producer (this function, DISPATCH), single consumer
+ * (READ_FRAME, PASSIVE), and the slot's Seq field is the whole protocol --
  *   producer: Seq = 0; fill Len/Data; Seq = this frame's seq   (publish LAST)
- *   consumer: read Seq; copy; re-read Seq; if it moved, the copy is junk,
- *             so throw it away and retry.
- *
- * A slot caught mid-write reads Seq 0, which the consumer treats as "nothing
- * yet" -- the same answer as an empty ring, and it polls again in ~10 ms. On
- * an x86 with one producer there is no store-reordering hazard to paper over,
- * and the re-check catches the case that matters: the producer wrapped the
- * ring and overwrote the frame while the consumer was copying it.
- *
- * The alternative -- NdisAcquireSpinLock -- needs USE_KLOCKS to be exactly
- * right and adds a primitive this driver has never used on 98. Not worth it
- * for a ring this shape, and it would break the import-set gate's value as a
- * "nothing new was added" proof.
- */
+ *   consumer: read Seq; copy; re-read Seq; if it moved, throw the copy away.
+ * A slot caught mid-write reads Seq 0 ("nothing yet"); on x86 with one
+ * producer there is no store-reordering hazard, and the re-check catches the
+ * producer wrapping and overwriting mid-copy. NdisAcquireSpinLock would need
+ * USE_KLOCKS exactly right and add a primitive this driver has never used. */
 static VOID Ts98QueueSend(IN PTS98_ADAPTER A,
                           IN PNDIS_PACKET Packet,
                           IN ULONG        Seq)
@@ -2785,32 +2677,17 @@ NDIS_STATUS Ts98MiniportInitialize(
     return NDIS_STATUS_SUCCESS;
 }
 
-/*
- * Reconfigure.
+/* NDIS calls this on a protocol rebind, parameter change, or media
+ * renegotiation; we have no link state to read, so plain success loses
+ * nothing -- the OID path still answers "connected" honestly.
  *
- * NDIS calls this when the adapter is reconfigured - a protocol rebind, a
- * change of parameters, a media renegotiation. A real NIC re-reads its link
- * state here; we have nothing to read.
+ * Do NOT indicate link status from here (or Initialize/Halt): a previous
+ * build did, and the guest died at the next boot. Link state lives in
+ * QueryInformation only.
  *
- * This handler used to re-announce the link here. It no longer does: the
- * previous build indicated status from Initialize, Reconfigure and Halt, and
- * the guest died at the next boot. Test D sends no status
- * indication at all - link state lives in QueryInformation only (see the
- * link-state note). The OID path still answers "connected" honestly at any
- * point in the lifecycle, which is what a reconfiguring stack actually
- * queries - so a plain success here loses nothing.
- *
- * THE NAME. This is ReconfigureHandler, NOT RestartHandler. RestartHandler is
- * the NDIS 5.1 name and does not exist in this DDK: the compiler rejected it
- * with "'RestartHandler' is not a member of _NDIS50_MINIPORT_CHARACTERISTICS".
- * We declare NDIS 5.0, and the handler lives in the NDIS30 struct that the 40
- * and 50 structs embed (ndis.h: W_RECONFIGURE_HANDLER).
- *
- * THE SIGNATURE is also different from Reset's, and easy to get wrong because
- * it LOOKS like the reset one. W_RECONFIGURE_HANDLER is
- * (PNDIS_STATUS OpenErrorStatus, NDIS_HANDLE MiniportAdapterContext,
- *  NDIS_HANDLE WrapperConfigurationContext) - there is no PBOOLEAN here.
- */
+ * The handler is ReconfigureHandler, NOT RestartHandler (the NDIS 5.1 name
+ * does not exist in this NDIS 5.0 DDK), and W_RECONFIGURE_HANDLER has no
+ * PBOOLEAN -- it looks like Reset's signature but is not. */
 NDIS_STATUS Ts98MiniportReconfigure(OUT PNDIS_STATUS OpenErrorStatus,
                                     IN  NDIS_HANDLE MiniportAdapterContext,
                                     IN  NDIS_HANDLE WrapperConfigurationContext)

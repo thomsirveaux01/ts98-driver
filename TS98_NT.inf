@@ -87,11 +87,9 @@ DiskDescription     = "ts98 virtual adapter install disk"
 Ts98.service.Name   = "Ts98Miniport"
 Ts98.service.DispName = "ts98 Virtual Network Adapter (NT)"
 Ts98.service.Desc   = "ts98 Virtual Network Adapter (NT)"
-; A distinct description is load-bearing, not cosmetic: with the 9x INF's
-; identical string on the same machine, the wizard collapsed the two models
-; into one choice and SetupAPI reinstalled the 9x section onto the existing
-; node (measured 2026-12-18: selected the W2K INF, setupapi.log shows
-; "Installing section Ts98.install from d:\ts98min.inf", no root\ node made).
+; A distinct description is load-bearing: with the 9x INF's identical string
+; on the same machine, the wizard collapses the two models into one choice
+; and SetupAPI reinstalls the 9x section onto the existing node (g98#134).
 Ts98.DeviceDesc     = "ts98 Virtual Network Adapter (NT)"
 NetworkAddress      = "MAC Address"
 DefaultAddress      = "02-54-39-38-00-01"
