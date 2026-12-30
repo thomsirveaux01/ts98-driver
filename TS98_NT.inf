@@ -14,7 +14,11 @@ Signature           = "$Windows NT$"
 Class               = Net
 ClassGUID           = {4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider            = %CompanyName%
-DriverVer           = 12/29/2026,4.25.0.9659
+; The version half is display-only on W2K (Device Manager shows it; setup
+; ranks by date+rank). Bump it with every .sys change so an in-place upgrade
+; is confirmable on the Driver tab. The date half is IGNORED for unsigned
+; drivers on W2K (assigned 00/00/0000) -- "Not available" there is expected.
+DriverVer           = 12/29/2026,1.0.0.2
 
 [Manufacturer]
 %CompanyName%       = Ts98
