@@ -4,7 +4,7 @@ The **ts98 virtual network adapter** — an NDIS 5.0 miniport that makes a Windo
 
 ## Features
 
-- Full-size Ethernet in both directions, up to 1500-byte-MTU frames — game-verified (*Age of Empires II* over a real tailnet).
+- Full-size Ethernet in both directions, up to 1500-byte-MTU frames.
 - An outbound delivery ring that absorbs game-scale traffic bursts.
 - Station MAC configurable per adapter from the Device Manager Advanced tab.
 - Automatic ARP handling for tailnet peers — no manual `arp -s` anywhere.
