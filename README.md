@@ -1,6 +1,6 @@
 # ts98-driver
 
-The **ts98 virtual network adapter** — an NDIS 5.0 miniport that makes a Windows 98 SE / ME / 2000 machine look like it has a real NIC, so the TS98 Tailscale client can run a tailnet over it. One driver binary serves every supported OS; each platform installs from its own INF. Game-verified: *Age of Empires II* over a real tailnet.
+The **ts98 virtual network adapter** is an NDIS 5.0 miniport that gives a Windows 98 SE / ME / 2000 machine running the TS98 client a virtual NIC that the OS and apps can use to communicate over a tailnet. One driver binary serves every supported OS; each platform installs from its own INF.
 
 ## Features
 
@@ -29,7 +29,7 @@ Release history and per-release notes live on the repository's Releases page.
 
 ## Building
 
-A Windows 2000 machine with **Visual C++ 6.0 Professional** and the **Windows Server 2003 SP1 DDK** (using its Windows 2000 build environment), then:
+A Windows 2000/XP machine with **Visual C++ 6.0 Professional** and the **Windows Server 2003 SP1 DDK** (using its Windows 2000 build environment), then:
 
     buildall.bat    (or individually: build.bat, buildprobe.bat, buildsweep.bat)
 
