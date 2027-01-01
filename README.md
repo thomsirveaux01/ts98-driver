@@ -9,7 +9,6 @@ The **ts98 virtual network adapter** — an NDIS 5.0 miniport that makes a Windo
 - Station MAC configurable per adapter from the Device Manager Advanced tab.
 - Automatic ARP handling for tailnet peers — no manual `arp -s` anywhere.
 - Client-readable diagnostics: frame counters, on-demand frame capture, and adapter lifecycle counters (bind/unbind/reset).
-- Windows 2000 installs upgrade in place; 9x installs add an adapter instance (in-place 9x upgrade is future work).
 
 Release history and per-release notes live on the repository's Releases page.
 
